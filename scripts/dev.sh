@@ -15,6 +15,7 @@
 #
 #   (cd "$PLE_KIT" && uv run python -m kit artifacts "$ENTRY" --from runs/LABEL)
 set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH" # uv and harbor
 [ $# -ge 3 ] || { sed -n '2,20p' "$0"; exit 2; }
 label=$1 model=$2 tasks=$3
 shift 3

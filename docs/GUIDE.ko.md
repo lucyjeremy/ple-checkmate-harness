@@ -16,8 +16,8 @@
 Compute Engine에서 VM을 만듭니다: `e2-standard-8`(8 vCPU, 32GB), Ubuntu 24.04 LTS, 디스크 200GB. VM 옆의 SSH 버튼을 눌러 열린 창에서 실행합니다.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lucyjeremy/ple-checkmate-harness/main/scripts/setup_linux.sh -o setup.sh
-bash setup.sh
+git clone https://github.com/lucyjeremy/ple-checkmate-harness.git
+bash ple-checkmate-harness/scripts/setup_linux.sh
 ```
 
 토큰과 키를 물으면 그 창에 붙여 넣습니다. 화면에는 보이지 않습니다. 끝나면 창을 닫았다가 다시 엽니다.
