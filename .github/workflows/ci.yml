@@ -25,13 +25,13 @@ jobs:
           apt-get update -qq && apt-get install -y -qq sudo git curl expect > /dev/null
           useradd -m u && echo 'u ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/u
           cp /repo/scripts/setup_linux.sh /home/u/setup.sh
-          # Made-up keys, typed at a terminal: they must be refused and not kept.
+          # A made-up token, typed at a terminal: refused, asked for again, not kept.
           expect -c 'set timeout 280; spawn su - u -c "bash setup.sh"
-            expect "token (hf_"; send "hf_x\r"; expect "key (sk-ant"; send "sk-ant-x\r"; expect eof' | tee /tmp/log
-          grep -q 'FAIL  Hugging Face' /tmp/log && grep -q 'FAIL  Claude API key' /tmp/log
-          test ! -e /home/u/ple-kit/local.env
-          # With a key file in place the script runs to its end.
-          su - u -c 'touch ple-kit/local.env && bash setup.sh' | grep READY
+            expect "token (hf_"; send "hf_x\r"; expect "FAIL"; expect "token (hf_"; send "\003"; expect eof' | tee /tmp/log
+          grep -q 'does not accept this token (status 401)' /tmp/log
+          test ! -s /home/u/ple-kit/local.env
+          # With both keys in place the script runs to its end.
+          su - u -c 'printf "HF_TOKEN=x\nANTHROPIC_API_KEY=x\n" > ple-kit/local.env && bash setup.sh' | grep READY
           su - u -c 'export PATH=$HOME/.local/bin:$PATH; harbor --version; docker --version; docker compose version; docker buildx version'
           EOF
           docker run --rm -v "$PWD:/repo:ro" -v /tmp/try.sh:/try.sh:ro ubuntu:24.04 bash /try.sh

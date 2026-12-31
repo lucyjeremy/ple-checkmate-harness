@@ -5,8 +5,7 @@
 #   git clone https://github.com/lucyjeremy/ple-checkmate-harness.git
 #   bash ple-checkmate-harness/scripts/setup_linux.sh
 #
-# Safe to run again: it skips what is already there, and asks for the keys again
-# only if they did not work.
+# Safe to run again: it skips what is already there, keys that work included.
 set -euo pipefail
 cd ~
 echo "[1/4] system packages (a few minutes)"
@@ -28,30 +27,48 @@ echo "[3/4] the PLE kit and this repository"
 
 echo "[4/4] keys"
 keys=ple-kit/local.env # ignored by git
-works() { # name, URL, header: a free request that only a working key passes
-  if printf '%s\n' "$3" | curl -fsSL -o /dev/null -H @- -H 'anthropic-version: 2023-06-01' "$2" 2>/dev/null; then
-    echo "  OK    $1"
-  else
-    echo "  FAIL  $1"
-    return 1
-  fi
+touch "$keys" && chmod 600 "$keys"
+have() { grep -qs "^$1=." "$keys"; }
+save() { printf '%s=%s\n' "$1" "$2" >>"$keys" && echo "  OK    $1"; }
+status() { # URL, header: the HTTP status of a free request
+  printf '%s\n' "$2" | curl -sL --retry 3 --retry-all-errors -o /dev/null -w '%{http_code}' \
+    -H @- -H 'anthropic-version: 2023-06-01' "$1" 2>/dev/null || true
 }
-if [ ! -f "$keys" ]; then
-  echo "Paste each one and press Enter. Nothing appears while you paste."
-  echo "(붙여 넣고 Enter를 누르세요. 화면에는 아무것도 안 보이는 게 정상입니다.)"
-  read -rsp "Hugging Face token (hf_...): " hf </dev/tty && echo
-  read -rsp "Claude API key (sk-ant-...): " api </dev/tty && echo
-  hf=${hf//[[:space:]]/} api=${api//[[:space:]]/}
-  data=https://huggingface.co/datasets/google/physical-engineerings-last-exam/resolve/main/release.json
-  good=yes
-  works "Hugging Face token and dataset access" "$data" "Authorization: Bearer $hf" || good=no
-  works "Claude API key" https://api.anthropic.com/v1/models "x-api-key: $api" || good=no
-  if [ "$good" = no ]; then
-    echo "Nothing was saved. Run this script again to re-enter the keys. (키가 안 맞아요. 다시 실행해 주세요.)"
-    exit 1
+ask() { # prompt: sets $key, without spaces
+  read -rsp "$1: " key </dev/tty && echo
+  key=${key//[[:space:]]/}
+}
+page=https://huggingface.co/datasets/google/physical-engineerings-last-exam
+have HF_TOKEN && have ANTHROPIC_API_KEY || {
+  echo "Paste a key and press Enter. Nothing appears while you paste; Ctrl+C stops."
+  echo "(붙여 넣고 Enter. 화면에는 아무것도 안 보이는 게 정상이에요.)"
+}
+until have HF_TOKEN; do
+  ask "Hugging Face token (hf_...)"
+  code=$(status https://huggingface.co/api/whoami-v2 "Authorization: Bearer $key")
+  if [ "$code" != 200 ]; then
+    echo "  FAIL  Hugging Face does not accept this token (status $code)."
+    echo "        토큰이 틀렸거나 삭제된 거예요. Read 종류로 새로 만들어 붙여 넣으세요: https://huggingface.co/settings/tokens"
+    continue
   fi
-  (umask 077 && printf 'HF_TOKEN=%s\nANTHROPIC_API_KEY=%s\n' "$hf" "$api" >"$keys")
-fi
+  code=$(status "$page/resolve/main/release.json" "Authorization: Bearer $key")
+  if [ "$code" != 200 ]; then
+    echo "  FAIL  The token works, but it cannot read the dataset (status $code)."
+    echo "        토큰은 맞는데 연습문제를 볼 권한이 없어요. 같은 계정으로 신청했는지, 토큰 종류가 Read인지 확인하세요: $page"
+    continue
+  fi
+  save HF_TOKEN "$key"
+done
+until have ANTHROPIC_API_KEY; do
+  ask "Claude API key (sk-ant-...)"
+  code=$(status https://api.anthropic.com/v1/models "x-api-key: $key")
+  if [ "$code" != 200 ]; then
+    echo "  FAIL  The Claude API does not accept this key (status $code)."
+    echo "        키가 틀렸거나 삭제된 거예요. 새로 만들어 붙여 넣으세요: https://platform.claude.com/keys/api-keys"
+    continue
+  fi
+  save ANTHROPIC_API_KEY "$key"
+done
 echo
 echo "READY (설치 끝). Close this window and open it again, then run:"
 echo "  cd ~/ple-checkmate-harness && scripts/dev.sh try1 anthropic/claude-haiku-5-5 wind-diaphragm-shear CACHE_TTL=5m TASK_USD_CAP=5"
