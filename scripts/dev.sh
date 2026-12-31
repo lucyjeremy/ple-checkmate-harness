@@ -7,7 +7,8 @@
 #   scripts/dev.sh full      anthropic/claude-opus-5-6 wind-diaphragm-shear,lv-cable-sizing
 #   scripts/dev.sh no-review anthropic/claude-opus-5-6 wind-diaphragm-shear,lv-cable-sizing MAX_REVIEW_ROUNDS=0
 #
-# TASKS may be `all` or `light` (the 17 tasks without the 17 GB application images).
+# TASKS may be `all`, `light` (the 17 tasks without the 17 GB application images) or
+# `heavy` (the other 12, up to 16 GB of memory each). TRIALS=n runs n at a time.
 # KEY=VALUE pairs become harness settings (ple/config.py).
 # PLE_KIT is the google-research/ple clone (default ../ple-kit); keys come from
 # $PLE_KIT/local.env. Results go to $PLE_KIT/runs/LABEL. To put a run's outputs
@@ -25,7 +26,11 @@ light=data-hall-mep-routing,fire-test-validation-memo,data-hall-mep-routing-offs
 light+=,foundation-strategy,landscape-sheet-revision,data-center-site-model,frame-extension-method
 light+=,mv-conveyance-study,data-hall-device-takeoff,division-26-specifications,heat-rejection-life-cycle-cost
 light+=,cooling-water-flush-plan,wind-diaphragm-shear,seismic-diaphragm-shear,roof-deck-design,lv-cable-sizing
+heavy=engineers-estimate-check,footing-settlement-verification,solar-supplemental-review,solar-witness-test-package
+heavy+=,fire-solve-convergence,les-mesh-resolution,fill-compaction-acceptance,shoring-design-verification
+heavy+=,emergency-spillway-check,pre-application-capacity-response,permission-to-operate-memo,backfeed-energization-reply
 [ "$tasks" = light ] && tasks=$light
+[ "$tasks" = heavy ] && tasks=$heavy
 
 copy=$(mktemp -d)/checkmate-engineer
 trap 'rm -rf "$(dirname "$copy")"' EXIT

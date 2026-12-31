@@ -230,13 +230,16 @@ async def test_conversation_the_api_rejects_is_restarted(rig):
     assert got["final_message"] == "42" and "restart" in names(got)
 
 
-async def test_time_fence_ends_with_the_draft(rig):
+@pytest.mark.parametrize("limit, cap", [(12, "0"), (21600, "12")])
+async def test_time_fence_ends_with_the_draft(rig, monkeypatch, limit, cap):
+    monkeypatch.setenv("TASK_SEC_CAP", cap)
+
     def policy(v):
         if v["turns"] == 0:
             return say("", ("write_file", {"path": "out/answer.txt", "content": "42"}))
         return say("still checking", ("bash", {"command": f"sleep 0.3; echo {v['turns']}"}))
 
-    got = await asyncio.wait_for(rig(policy, seconds=12), 60)
+    got = await asyncio.wait_for(rig(policy, seconds=limit), 60)
     assert got["type"] == "done"
     assert (got["work"] / "out/answer.txt").read_text() == "42"
     draft = next(e for e in got["events"] if e["ev"] == "draft")

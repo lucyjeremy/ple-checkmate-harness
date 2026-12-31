@@ -21,6 +21,8 @@ class Budget:
         self.started = time.monotonic()
         left = session.time_left()
         self.total_sec = left if left is not None else 6 * 3600.0
+        if cfg.sec_cap:
+            self.total_sec = min(self.total_sec, float(cfg.sec_cap))
         self.by_phase: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
 
     # -- tokens ---------------------------------------------------------
@@ -54,7 +56,9 @@ class Budget:
 
     def time_left(self) -> float:
         left = self.session.time_left()
-        raw = self.total_sec - self.elapsed() if left is None else left
+        raw = self.total_sec - self.elapsed()
+        if left is not None:
+            raw = min(raw, left)
         return raw - min(self.RESERVE_SEC, 0.1 * self.total_sec)
 
     # -- cost -----------------------------------------------------------
