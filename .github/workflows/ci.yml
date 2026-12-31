@@ -16,6 +16,11 @@ jobs:
       - run: pipx install uv
       - run: uv venv --python 3.12 .venv && uv pip install -r requirements.txt pytest==9.2.0 pytest-asyncio==1.5.0 pytest-xdist
       - run: .venv/bin/python -m pytest -q -n 4
+      - name: Setup script parses and its packages exist
+        run: |
+          for f in scripts/*.sh; do bash -n "$f"; done
+          packages=$(sed -n 's/^sudo apt-get install -y -qq //p' scripts/setup_linux.sh)
+          docker run --rm ubuntu:24.04 bash -c "apt-get update -qq && apt-get install -s $packages > /dev/null"
 
   # The official kit builds the bundle and runs the server in its real containers
   # behind the egress proxy. The model is scripted (tests/fake_model.py): this

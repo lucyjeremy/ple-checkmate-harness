@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import math
 import time
 from collections import Counter
 from typing import Any, Awaitable, Callable
@@ -60,7 +61,7 @@ class Agent:
         self.last_text = ""
         self.seen: Counter[str] = Counter()
 
-    async def run(self, until: float, token_cap: int, message: str = "") -> Outcome:
+    async def run(self, until: float, token_cap: int, message: str = "", usd_cap: float = math.inf) -> Outcome:
         """Works until the closing tool is accepted or a fence is reached.
 
         Args:
@@ -68,6 +69,7 @@ class Agent:
             token_cap: Tokens this stretch may use.
             message: What to tell the agent first, when it carries on after an
                 accepted closing call.
+            usd_cap: Dollars this stretch may use.
         """
         if self.pending:
             self.chat.add_results([(self.pending, [text_part("Received.")], False)], message)
@@ -75,15 +77,18 @@ class Agent:
         elif message:
             self.chat.add_user([text_part(message)])
         start_tokens = self.budget.phase_tokens(self.phase)
+        start_usd = self.budget.cost(self.phase)
         started = time.monotonic()
         nudges = refusals = forced = 0
         wrap_left: int | None = None
         while True:
             used = self.budget.phase_tokens(self.phase) - start_tokens
+            spent = self.budget.cost(self.phase) - start_usd
             now = time.monotonic()
-            if now >= until or used >= token_cap or self.budget.tokens_left() <= 0 or wrap_left == 0:
+            empty = self.budget.tokens_left() <= 0 or self.budget.usd_left() <= 0
+            if now >= until or used >= token_cap or spent >= usd_cap or empty or wrap_left == 0:
                 return Outcome(None, self.last_text, "fence")
-            late = now - started > 0.85 * (until - started) or used > 0.85 * token_cap
+            late = now - started > 0.85 * (until - started) or used > 0.85 * token_cap or spent > 0.85 * usd_cap
             if late and wrap_left is None:
                 wrap_left = WRAP_UP_TURNS
                 self.chat.add_user([text_part(prompts.WRAP_UP.format(tool=self.closing))])

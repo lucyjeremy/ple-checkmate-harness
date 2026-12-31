@@ -5,46 +5,52 @@
 ## 1. 본인만 할 수 있는 준비
 
 1. **대회 참가**: [대회 페이지](https://www.kaggle.com/competitions/physical-engineerings-last-exam)에서 Join Hackathon을 누르고 규칙에 동의합니다. 만 18세 이상이어야 합니다.
-2. **데이터 접근**: [Hugging Face 데이터셋](https://huggingface.co/datasets/google/physical-engineerings-last-exam) 약관에 동의하면 바로 승인됩니다. 그다음 [읽기 토큰](https://huggingface.co/settings/tokens)을 만듭니다.
-3. **모델 접근**: Anthropic API 키나 결제가 연결된 Google Cloud 프로젝트가 필요합니다. 데이터 학습·공유 설정은 꺼야 합니다.
-4. **실행 환경**: Docker가 되는 리눅스가 필요합니다. 앱 이미지를 쓰는 12개 과제까지 돌리려면 CPU 8개, 메모리 32GB, 디스크 150GB 정도의 VM이 안전합니다. 메모리 16GB PC에서는 가벼운 17개 과제(`light`)만 권합니다.
+2. **데이터 접근**: [Hugging Face 데이터셋](https://huggingface.co/datasets/google/physical-engineerings-last-exam) 약관에 동의하고 [읽기(Read) 토큰](https://huggingface.co/settings/tokens)을 만듭니다.
+3. **API 키**: [Claude Console](https://platform.claude.com/keys/api-keys)에서 만듭니다. 한 번만 보이니 설치할 때 바로 붙여 넣으세요. 채팅이나 깃에는 올리지 않습니다.
+4. **컴퓨터**: 29개를 모두 돌리려면 메모리 32GB, 디스크 150GB 이상의 리눅스가 필요합니다. 메모리 16GB PC에서는 가벼운 17개(`light`)만 됩니다.
 
-## 2. 설치 (리눅스 또는 WSL 2의 홈 폴더)
+## 2. 컴퓨터 빌리기와 설치
+
+[Google Cloud 무료 체험](https://cloud.google.com/free)($300, 90일)은 카드 확인이 필요하지만 직접 유료로 바꾸지 않으면 청구되지 않습니다. AI 모델에는 쓸 수 없고, 일반 가상 컴퓨터는 제외 목록에 없습니다.
+
+Compute Engine에서 VM을 만듭니다: `e2-standard-8`(8 vCPU, 32GB), Ubuntu 24.04 LTS, 디스크 200GB. VM 옆의 SSH 버튼을 눌러 열린 창에서 실행합니다.
 
 ```bash
-git clone https://github.com/google-research/ple.git ple-kit
-git clone https://github.com/lucyjeremy/ple-checkmate-harness.git
-uv tool install harbor==0.20.0 --with websockets
+curl -fsSL https://raw.githubusercontent.com/lucyjeremy/ple-checkmate-harness/main/scripts/setup_linux.sh -o setup.sh
+bash setup.sh
 ```
 
-`ple-kit/local.env` 파일을 직접 만들어 키를 넣습니다. 이 파일은 깃에 올라가지 않습니다.
-
-```
-HF_TOKEN=...
-ANTHROPIC_API_KEY=...
-```
+토큰과 키를 물으면 그 창에 붙여 넣습니다. 화면에는 보이지 않습니다. 끝나면 창을 닫았다가 다시 엽니다.
 
 ## 3. 실행
 
-제출 모델과 같은 Opus 5.6으로 과제 1개만 먼저 돌려 비용을 확인합니다. 이 과제는 코드로 채점해서 채점 비용이 따로 들지 않습니다.
+1개만 먼저 돌려 비용을 확인합니다. `TASK_USD_CAP`은 과제 하나에 쓸 수 있는 최대 금액입니다.
 
 ```bash
-cd ple-checkmate-harness
-scripts/dev.sh opus-1 anthropic/claude-opus-5-6 wind-diaphragm-shear
+cd ~/ple-checkmate-harness
+scripts/dev.sh try1 anthropic/claude-haiku-5-5 wind-diaphragm-shear CACHE_TTL=5m TASK_USD_CAP=5
 ```
 
-실제 청구액은 [Console 비용 페이지](https://platform.claude.com/spending/cost)에서 확인합니다. 남은 크레딧을 보고 과제를 하나씩 늘립니다. 크레딧이 모자라면 Writeup의 비교 실험은 더 싼 모델로 돌립니다.
+실제 청구액은 [Console 비용 페이지](https://platform.claude.com/spending/cost)에서 확인합니다. 괜찮으면 29개를 모두 돌립니다. `tmux` 안에서 실행하면 창을 닫아도 계속 돕니다.
 
 ```bash
-scripts/dev.sh opus-2 anthropic/claude-opus-5-6 lv-cable-sizing
-scripts/dev.sh haiku anthropic/claude-haiku-5-5 wind-diaphragm-shear,lv-cable-sizing CACHE_TTL=5m
+tmux new -s ple
+scripts/dev.sh haiku anthropic/claude-haiku-5-5 all CACHE_TTL=5m TASK_USD_CAP=5
 ```
+
+남은 크레딧으로 제출 모델인 Opus를 1개 돌려 비교합니다.
+
+```bash
+scripts/dev.sh opus anthropic/claude-opus-5-6 wind-diaphragm-shear TASK_USD_CAP=35
+```
+
+모두 끝나면 결과를 깃에 올린 뒤 **VM을 삭제**해야 크레딧이 더 빠지지 않습니다.
 
 ## 4. 결과 정리와 제출
 
 ```bash
-(cd ../ple-kit && uv run python -m kit artifacts ../ple-checkmate-harness --from runs/opus-1)
-uv run --with-requirements requirements.txt python scripts/analyse_runs.py opus=../ple-kit/runs/opus-1 haiku=../ple-kit/runs/haiku
+(cd ../ple-kit && uv run python -m kit artifacts ../ple-checkmate-harness --from runs/haiku)
+uv run --with-requirements requirements.txt python scripts/analyse_runs.py haiku=../ple-kit/runs/haiku opus=../ple-kit/runs/opus
 ```
 
 1. `docs/WRITEUP.md`의 `[[...]]`를 `docs/results.md`의 실제 숫자로 채웁니다.

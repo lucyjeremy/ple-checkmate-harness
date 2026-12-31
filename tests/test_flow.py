@@ -243,6 +243,20 @@ async def test_time_fence_ends_with_the_draft(rig):
     assert draft["reason"] == "fence" and any(f.endswith("out/answer.txt") for f in draft["files"])
 
 
+async def test_dollar_cap_ends_the_task(rig, monkeypatch):
+    monkeypatch.setenv("TASK_USD_CAP", "0.03")
+
+    def policy(v):
+        if v["turns"] == 0 and "report" not in v["tools"]:
+            return say("", ("write_file", {"path": "out/answer.txt", "content": "42"}))
+        return say("", ("bash", {"command": f"echo {v['turns']}"}))
+
+    got = await asyncio.wait_for(rig(policy), 90)
+    assert got["type"] == "done" and (got["work"] / "out/answer.txt").read_text() == "42"
+    assert next(e for e in got["events"] if e["ev"] == "draft")["reason"] == "fence"
+    assert 0.015 <= got["events"][-1]["usd"] <= 0.036  # one call may overshoot, not more
+
+
 async def test_cancel_sends_done(rig):
     got = await asyncio.wait_for(
         rig(lambda v: say("working", ("bash", {"command": "sleep 1"})), seconds=600, cancel_after=3), 30

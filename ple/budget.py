@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import json
+import math
 import time
 from typing import Any
 
@@ -60,6 +61,9 @@ class Budget:
     def cost(self, phase: str | None = None) -> float:
         rows = [self.by_phase[phase]] if phase else list(self.by_phase.values())
         return float(sum(c["usd"] for c in rows))
+
+    def usd_left(self) -> float:
+        return self.cfg.usd_cap - self.cost() if self.cfg.usd_cap else math.inf
 
     async def event(self, kind: str, **fields: Any) -> None:
         """Logs one machine-readable line; scripts/analyse_runs.py reads these."""

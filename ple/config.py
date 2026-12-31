@@ -68,6 +68,7 @@ class Settings:
     cache_ttl: str
     # Whole-task fences. The evaluator allows 100M tokens (cached reads count).
     token_cap: int
+    usd_cap: float  # 0: no limit. For dev runs on your own money.
     solve_token_share: float
     review_token_cap: int
     solve_time_share: float
@@ -101,6 +102,7 @@ class Settings:
             vision=not any(t in low for t in TEXT_ONLY),
             cache_ttl=os.environ.get("CACHE_TTL") or "1h",
             token_cap=_int("TASK_TOKEN_CAP", 92_000_000),
+            usd_cap=_float("TASK_USD_CAP", 0.0),
             solve_token_share=_float("SOLVE_TOKEN_SHARE", 0.5),
             review_token_cap=_int("REVIEW_TOKEN_CAP", 9_000_000),
             solve_time_share=_float("SOLVE_TIME_SHARE", 0.55),

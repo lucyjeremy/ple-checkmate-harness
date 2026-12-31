@@ -70,6 +70,7 @@ class Task:
         out = await solver.run(
             time.monotonic() + total * self.cfg.solve_time_share,
             int(self.cfg.token_cap * self.cfg.solve_token_share),
+            usd_cap=self.budget.usd_left() * self.cfg.solve_token_share,
         )
         await self._settle(out, "draft")
         await self.budget.event("draft", reason=out.reason, files=self.files, good=self.good)
@@ -123,7 +124,8 @@ class Task:
 
     def _room(self) -> bool:
         need = min(MIN_ROUND_SEC, 0.15 * self.budget.total_sec)
-        return self.budget.time_left() > need and self.budget.tokens_left() > MIN_ROUND_TOKENS
+        paid = self.budget.usd_left() > 0.1 * self.cfg.usd_cap
+        return paid and self.budget.time_left() > need and self.budget.tokens_left() > MIN_ROUND_TOKENS
 
     # -- review and repair ------------------------------------------------
     async def _rounds(self, solver: Agent) -> None:
@@ -149,6 +151,7 @@ class Task:
                 time.monotonic() + self.budget.time_left() * share,
                 int(self.budget.tokens_left() * share),
                 message,
+                self.budget.usd_left() * share,
             )
             kept = await self._settle(out, name)
             await self.budget.event("round", n=n, name=name, kept=kept, reason=out.reason)
@@ -204,7 +207,8 @@ class Task:
             read_only=True, accept=self._report_ok, chat_factory=self.chats,
         )
         cap = min(self.cfg.review_token_cap, self.budget.tokens_left() // 4)
-        return (await reviewer.run(time.monotonic() + minutes * 60, cap)).args
+        out = await reviewer.run(time.monotonic() + minutes * 60, cap, usd_cap=self.budget.usd_left() / 4)
+        return out.args
 
     @staticmethod
     async def _report_ok(args: dict[str, Any]) -> str:
