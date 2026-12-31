@@ -143,17 +143,28 @@ FINISH = spec(
         "items": S,
         "description": "Absolute path of every file you produced or changed as an output.",
     },
+    answers={
+        **S,
+        "description": "Only after a review: one line per finding number, saying what you changed, or why nothing, with"
+        " the source. The next reviewer reads it; it is not part of the submission.",
+    },
 )
 FINDING = {
     "type": "object",
     "properties": {
         "severity": {"type": "string", "enum": ["hard", "major", "minor"]},
+        "basis": {
+            "type": "string",
+            "enum": ["shown", "open"],
+            "description": "shown: a governing document settles it, or your calculation without an open assumption."
+            " open: neither does.",
+        },
         "requirement": {**S, "description": "What is required, and its source (file, page, clause)."},
         "location": {**S, "description": "Where the deliverable falls short."},
         "evidence": {**S, "description": "What you computed or read that shows it, with numbers."},
         "fix": S,
     },
-    "required": ["severity", "requirement", "location", "evidence", "fix"],
+    "required": ["severity", "basis", "requirement", "location", "evidence", "fix"],
 }
 REPORT = spec(
     "report",
@@ -255,18 +266,25 @@ class Toolbox:
     async def digest(self, files: list[str]) -> str:
         if not files:
             return ""
-        return await self.sh("sha256sum " + " ".join(map(shlex.quote, files)) + " 2>&1")
+        try:
+            return await self.sh("sha256sum " + " ".join(map(shlex.quote, files)) + " 2>&1")
+        except taskbridge.TaskError as exc:
+            return f"unknown: {exc}"
 
     async def snapshot(self, name: str, files: list[str]) -> bool:
         """Saves the deliverables so that a later round can be undone."""
-        names = "\n".join(files) + "\n"
-        await self.s.write_file(f"{WORK}/{name}.lst", names)
-        got = await self.s.exec(f"tar -cPf {WORK}/{name}.tar -T {WORK}/{name}.lst", 300)
-        return got["exit_code"] == 0
+        try:
+            await self.s.write_file(f"{WORK}/{name}.lst", "\n".join(files) + "\n")
+            got = await self.s.exec(f"tar -cPf {WORK}/{name}.tar -T {WORK}/{name}.lst", 300)
+        except taskbridge.TaskError:
+            return False
+        return got["exit_code"] in (0, 1)  # 1: a file was still being written; the archive is complete
 
     async def restore(self, name: str) -> bool:
-        got = await self.s.exec(f"tar -xPf {WORK}/{name}.tar", 300)
-        return got["exit_code"] == 0
+        try:
+            return (await self.s.exec(f"tar -xPf {WORK}/{name}.tar", 300))["exit_code"] == 0
+        except taskbridge.TaskError:
+            return False
 
     # -- start-up ---------------------------------------------------------
     async def survey(self) -> str:
@@ -311,23 +329,23 @@ echo "total files: $(find . -type f -not -path '*/.git/*' 2>/dev/null | wc -l)"
         return clip(text, 24_000)
 
     # -- calls --------------------------------------------------------------
-    async def run(self, call: Call, read_only: bool = False) -> tuple[list[dict[str, Any]], bool]:
-        """Runs one call; every failure becomes text the model can act on."""
+    async def run(self, call: Call, read_only: bool = False, max_sec: int = 600) -> tuple[list[dict[str, Any]], bool]:
+        """Runs one call; every failure becomes text the model can act on. A command may take `max_sec`."""
         if call.error:
             return [text_part(call.error)], True
         handler = getattr(self, f"_t_{call.name}", None)
         if handler is None:
             return [text_part(f"there is no tool named {call.name}")], True
         try:
-            parts = await (handler(call.args, read_only) if call.name == "app_call" else handler(call.args))
-            return parts, False
+            extra = {"app_call": (read_only,), "bash": (max_sec,)}.get(call.name, ())
+            return await handler(call.args, *extra), False
         except KeyError as exc:
             return [text_part(f"missing argument {exc}")], True
         except (taskbridge.TaskError, taskbridge.MCPError, docs.DocError, TypeError, ValueError, OSError) as exc:
             return [text_part(f"{type(exc).__name__}: {str(exc)[:2000]}")], True
 
-    async def _t_bash(self, a: dict[str, Any]) -> list[dict[str, Any]]:
-        r = await self.s.exec(a["command"], int(a.get("timeout_sec") or 120))
+    async def _t_bash(self, a: dict[str, Any], max_sec: int) -> list[dict[str, Any]]:
+        r = await self.s.exec(a["command"], min(int(a.get("timeout_sec") or 120), max_sec))
         late = " (timed out)" if r.get("timed_out") else ""
         return [text_part(clip(f"exit code {r['exit_code']}{late}\n{r['output']}"))]
 

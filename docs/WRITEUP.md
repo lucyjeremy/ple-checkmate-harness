@@ -27,12 +27,18 @@ did the work does not check it. We built the harness around that rule.
 3. **Gate** (code). Each deliverable must exist, open as its extension promises, and hold no error cells.
 4. **Review.** Two reviewers start from empty contexts. They get the assignment, the sources, the finished files and
    the author's short summary, but none of the author's reasoning. One recomputes requirements; the other re-reads the
-   record like a licensed reviewer. A finding needs evidence.
-5. **Fix.** The solver tests each finding against the sources first, because reviewers are also wrong sometimes.
-6. **Optimise.** Only when no hard violation is left does the agent lower cost, and the result is reviewed again.
+   record like a licensed reviewer. A finding needs evidence, and says whether the project itself settles the point.
+   Later rounds use the first reviewer only.
+5. **Fix.** The solver tests each finding against the sources first, because reviewers are also wrong sometimes. It
+   answers each one in a line, which the next reviewer reads. A question that nothing in the project settles is no
+   reason for a redesign: the author is told to disclose which reading was used and what the other would change. After
+   the first round, such a question, once disclosed, starts a round of its own only if it could be a hard violation.
+6. **Optimise.** Once a review shows no hard violation and the other findings are dealt with, the agent lowers cost.
+   Room for another review is kept back, because the result is reviewed again.
 
-Every accepted state is saved in the task container. A round that runs out of time is undone, so later work cannot
-make the submission worse than the last version that passed the gate.
+Every accepted state is saved in the task container, and a round that runs out of time is undone. The design from
+before the optimisation is kept as well. The harness goes back to it if a review shows that the optimised design breaks
+a hard requirement and the repair fails, or if no review of that design comes back.
 
 ## 2. A task, step by step: agent against licensed engineer
 

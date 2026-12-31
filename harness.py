@@ -1,39 +1,54 @@
 """PLE harness: orchestration of one task.
 
-    survey -> solve -> gate -> review (2 lenses, fresh contexts) -> fix -> ... -> optimise
+    survey -> solve -> gate -> review (2 lenses, fresh contexts) -> fix -> optimise (once) -> review -> ...
 
 The solver never grades itself: files are opened by code (`ple.gate`) and then
 checked by reviewers that see the assignment, the sources and the finished
-files, but not the solver's reasoning. Every accepted state is snapshotted in
-the task container, so a round that is cut off half-way is rolled back.
+files, but not the solver's reasoning; later ones also see its short answers to
+earlier findings. Every accepted state is snapshotted in the task container, so
+a round that is cut off half-way is rolled back, and so is an optimised design
+that a review faults and the solver cannot repair, or that no review reports on.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from typing import Any
 
 import taskbridge
 from ple import gate, prompts, tools
-from ple.agent import Agent
+from ple.agent import Agent, Outcome
 from ple.budget import Budget
 from ple.config import Settings
-from ple.llm import ModelFailure, make_chat
+from ple.llm import make_chat
 from ple.tools import REGISTER, WORK, Toolbox
 
 SEVERITY = {"hard": 0, "major": 1, "minor": 2}
 MIN_ROUND_SEC = 900  # a review and its fixes need at least this long (less on short tasks)
 MIN_ROUND_TOKENS = 6_000_000
+OPTIMISE_SHARE = 0.5  # of what is left; the rest is kept for the review of the optimised design
+REVIEW_SHARE = 0.6  # of what is left then, for that review
+NO_OBJECTIVE = re.compile(r"\W*($|(none|n/?a|not applicable|no objective)\b(?! of\b))", re.I)
 # Trivial jobs are not reviewed: few turns, one small file.
 TRIVIAL_CALLS = 6
 
 
+def is_open(finding: dict[str, Any]) -> bool:
+    """Whether the reviewer says that the project does not settle this. In doubt, a finding counts as shown."""
+    return str(finding.get("basis")).strip().lower() == "open"
+
+
+def _count(rows: Any) -> int:
+    return len(rows) if isinstance(rows, list) else 0
+
+
 def findings_text(findings: list[dict[str, Any]]) -> str:
-    rows = sorted(findings, key=lambda f: SEVERITY.get(f.get("severity", "minor"), 2))
+    rows = sorted(findings, key=lambda f: (is_open(f), SEVERITY.get(f.get("severity", "minor"), 2)))
     return "\n\n".join(
-        f"{n}. [{f.get('severity')}] {f.get('requirement')}\n   where: {f.get('location')}"
+        f"{n}. [{f.get('severity')}{', open' * is_open(f)}] {f.get('requirement')}\n   where: {f.get('location')}"
         f"\n   evidence: {f.get('evidence')}\n   suggested fix: {f.get('fix')}"
         for n, f in enumerate(rows, 1)
     )
@@ -49,7 +64,7 @@ class Task:
         self.survey = self.apps = ""
         self.files: list[str] = []
         self.gate_tries = 0
-        self.good: str | None = None  # name of the last accepted snapshot
+        self.good: str | None = None  # name of the snapshot that a failed round goes back to
 
     async def solve(self) -> str:
         self.survey = await self.box.survey()
@@ -100,11 +115,11 @@ class Task:
 
     async def _settle(self, out: Any, name: str) -> bool:
         """Keeps an accepted state, or returns to the last one that was."""
+        self.gate_tries = 0
         if out.args is not None:
             self.s.final_message = str(out.args["summary"]).strip() or self.s.final_message
             if self.files and await self.box.snapshot(name, self.files):
                 self.good = name
-            self.gate_tries = 0
             return True
         if self.good:
             await self.box.restore(self.good)
@@ -122,50 +137,94 @@ class Task:
         calls = self.budget.by_phase["solve"]["calls"]
         return calls <= TRIVIAL_CALLS and len(self.files) <= 1
 
-    def _room(self) -> bool:
+    def _room(self, share: float = 1.0) -> bool:
+        """Whether a review and its fixes fit into this share of what is left."""
         need = min(MIN_ROUND_SEC, 0.15 * self.budget.total_sec)
-        paid = self.budget.usd_left() > 0.1 * self.cfg.usd_cap
-        return paid and self.budget.time_left() > need and self.budget.tokens_left() > MIN_ROUND_TOKENS
+        paid = self.budget.usd_left() * share > 0.1 * self.cfg.usd_cap
+        return paid and self.budget.time_left() * share > need and self.budget.tokens_left() * share > MIN_ROUND_TOKENS
 
     # -- review and repair ------------------------------------------------
     async def _rounds(self, solver: Agent) -> None:
-        previous: list[dict[str, Any]] = []
-        optimised = False
-        for n in range(1, self.cfg.max_review_rounds + 1):
+        last = self.cfg.max_review_rounds
+        history: list[str] = []
+        undone = ""
+        optimised = doubted = False
+        before: tuple[str, str, list[str]] | None = None  # to go back to until a review clears the optimised design
+        unseen = False  # whether that design still waits for a review
+        for n in range(1, last + 1):
             if not self._room():
                 break
-            found, objective = await self._review(n, previous)
-            serious = [f for f in found if f.get("severity") in ("hard", "major")]
-            if serious or (found and n == 1):
-                message, name, previous = prompts.FIX.format(findings=findings_text(found)), f"fix{n}", found
-            elif self.cfg.optimise and objective and not optimised and n < self.cfg.max_review_rounds:
-                # Never in the last round: an optimised design is always reviewed again.
-                message, name, previous = prompts.OPTIMISE.format(objective=objective), f"optimise{n}", []
+            found, objective, checked = await self._review(n, "\n\n".join(history), unseen)
+            unseen = unseen and not checked
+            shown = {f.get("severity") for f in found if not is_open(f)}
+            if checked and "hard" not in shown:
+                before = None
+            elif before and "hard" in shown:  # a fix that fails must not lead back to a design known to be bad
+                self.good, self.s.final_message, self.files = before
+            # What the project does not settle starts no round of its own after the
+            # first, except that a possible hard violation is put to the author: once,
+            # and once more when the design has been optimised.
+            doubt = n > 1 and not doubted and any(f.get("severity") == "hard" for f in found if is_open(f))
+            doubted = doubted or doubt
+            # The objective waits for hard violations only. Never in the last round, nor
+            # without room for one more: an optimised design is always reviewed again.
+            wanted = self.cfg.optimise and not optimised and n < last and "hard" not in shown
+            goal = objective if wanted and self._room(1 - OPTIMISE_SHARE) else ""
+            if not (shown & {"hard", "major"} or doubt or goal or (found and n == 1)):
+                if checked:
+                    break
+                continue  # a review that was cut off is not a clean one
+            if found:
+                text = findings_text(found)
+                message, share = undone + prompts.FIX.format(findings=text), 0.6 if n < last else 0.95
+                done = await self._work(solver, n, "fix", message, share)
+                if done is None:
+                    break
+                undone = ""
+                history.append(prompts.ROUND.format(n=n, findings=text, answers=done.get("answers") or "(none)"))
+            if goal and self._room(1 - OPTIMISE_SHARE):
                 optimised = True
-            else:
-                break
-            if self.budget.time_left() < min(300, 0.05 * self.budget.total_sec):
-                break
-            share = 0.6 if n < self.cfg.max_review_rounds else 0.95
+                state = (self.good, self.s.final_message, self.files) if self.good else None
+                if await self._work(solver, n, "optimise", prompts.OPTIMISE.format(objective=goal), OPTIMISE_SHARE):
+                    history.append(prompts.REWORKED)
+                    before, unseen, doubted = state, True, False
+                elif found or not checked:
+                    undone = prompts.UNDONE  # the fixes before it still need their review
+                else:
+                    break
+        if before and unseen:
+            self.good, self.s.final_message, self.files = before
+            await self._settle(Outcome(None, "", "no review of the optimised design"), "")
+
+    async def _work(self, solver: Agent, n: int, kind: str, message: str, share: float) -> dict[str, Any] | None:
+        """Gives the solver a share of what is left; returns its `finish` call, or None if the step was undone."""
+        if self.budget.time_left() < min(300, 0.05 * self.budget.total_sec):
+            out = Outcome(None, "", "no time left")
+        else:
             out = await solver.run(
                 time.monotonic() + self.budget.time_left() * share,
                 int(self.budget.tokens_left() * share),
                 message,
                 self.budget.usd_left() * share,
             )
-            kept = await self._settle(out, name)
-            await self.budget.event("round", n=n, name=name, kept=kept, reason=out.reason)
-            if not kept:
-                break
+        kept = await self._settle(out, f"{kind}{n}")
+        answers = str((out.args or {}).get("answers") or "")[:6000]
+        await self.budget.event("round", n=n, name=f"{kind}{n}", kept=kept, reason=out.reason, answers=answers)
+        return out.args
 
-    async def _review(self, n: int, previous: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str]:
-        """Runs the reviewers side by side and merges their findings."""
+    async def _review(self, n: int, history: str, unseen: bool) -> tuple[list[dict[str, Any]], str, bool]:
+        """Runs the reviewers side by side: their findings, the objective, and whether compliance was reported on.
+
+        `unseen`: the design was just optimised. This review is the only check on
+        it, and a failed fix can be undone, so the review gets the larger share.
+        """
         lenses = [("compliance", prompts.LENS_COMPLIANCE), ("judgement", prompts.LENS_JUDGEMENT)]
         lenses = lenses[: max(1, self.cfg.reviewers if n == 1 else 1)]
         before = await self.box.digest(self.files)
-        minutes = min(75.0, self.budget.time_left() * 0.4 / 60)
+        minutes = min(75.0, self.budget.time_left() * (REVIEW_SHARE if unseen else 0.4) / 60)
+        part = REVIEW_SHARE if unseen else 0.25  # of the tokens and dollars, for each reviewer
         got = await asyncio.gather(
-            *(self._reviewer(n, name, lens, previous, minutes) for name, lens in lenses), return_exceptions=True
+            *(self._reviewer(n, name, lens, history, minutes, part) for name, lens in lenses), return_exceptions=True
         )
         if await self.box.digest(self.files) != before and self.good:
             await self.box.restore(self.good)  # a reviewer touched the files
@@ -180,16 +239,16 @@ class Task:
                 continue
             found += [f for f in r.get("findings") or [] if isinstance(f, dict)]
             goal = str(r.get("objective") or "").strip()
-            if goal.lower().rstrip(".") not in ("", "none", "n/a"):
+            if not NO_OBJECTIVE.match(goal):
                 objective = objective or goal
             await self.budget.event(
-                "review", n=n, lens=name, findings=r.get("findings"), checked=len(r.get("requirements_checked") or []),
+                "review", n=n, lens=name, findings=r.get("findings"), checked=_count(r.get("requirements_checked")),
                 objective=goal[:600],
             )
-        return found, objective
+        return found, objective, isinstance(got[0], dict)
 
     async def _reviewer(
-        self, n: int, name: str, lens: str, previous: list[dict[str, Any]], minutes: float
+        self, n: int, name: str, lens: str, history: str, minutes: float, part: float
     ) -> dict[str, Any] | None:
         scratch = f"{WORK}/review_{n}_{name}"
         await self.box.sh(f"mkdir -p {scratch}")
@@ -200,14 +259,14 @@ class Task:
             prompts.REVIEW_FIRST.format(
                 instruction=self.s.instruction, files="\n".join(self.files) or "(no file was declared)",
                 summary=self.s.final_message, workdir=self.s.workdir, survey=self.survey, apps=self.apps,
-                previous=prompts.REVIEW_PREVIOUS.format(findings=findings_text(previous)) if previous else "",
+                previous=prompts.REVIEW_PREVIOUS.format(history=tools.clip(history, 90_000)) if history else "",
             ),
             [*tools.READ_TOOLS, *(tools.MCP_TOOLS if self.box.apps else []), tools.REPORT],
             "report", self.box, self.budget, self.cfg, self.cfg.review_effort,
             read_only=True, accept=self._report_ok, chat_factory=self.chats,
         )
-        cap = min(self.cfg.review_token_cap, self.budget.tokens_left() // 4)
-        out = await reviewer.run(time.monotonic() + minutes * 60, cap, usd_cap=self.budget.usd_left() / 4)
+        cap = min(self.cfg.review_token_cap, int(self.budget.tokens_left() * part))
+        out = await reviewer.run(time.monotonic() + minutes * 60, cap, usd_cap=self.budget.usd_left() * part)
         return out.args
 
     @staticmethod
@@ -225,9 +284,10 @@ async def solve(session: taskbridge.Session) -> str:
     await session.log(f"PLE {json.dumps({'ev': 'start', 'model': cfg.model, 'effort': cfg.effort})}")
     try:
         return await task.solve()
-    except ModelFailure as exc:
-        # The model is gone for good. Files that were accepted still count.
-        await task.budget.event("model_failure", error=str(exc)[:800], good=task.good)
+    except taskbridge.Cancelled:
+        raise
+    except Exception as exc:  # the model is gone for good, or the harness failed: files that were accepted still count
+        await task.budget.event("model_failure", error=f"{type(exc).__name__}: {exc}"[:800], good=task.good)
         if task.good:
             await task.box.restore(task.good)
         if not session.final_message:

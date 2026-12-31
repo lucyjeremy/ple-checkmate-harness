@@ -26,6 +26,11 @@ CONTEXT_FULL = re.compile(
     re.I,
 )
 RETRY_WAITS = (5, 15, 30, 60, 120, 240, 300)
+# Error events that are final; any other one (overloaded, api_error, rate limit, timeout) is retried.
+STREAM_ERRORS = {
+    "invalid_request_error": 400, "authentication_error": 401, "billing_error": 402, "permission_error": 403,
+    "not_found_error": 404, "request_too_large": 413,
+}
 
 
 class ContextFull(Exception):
@@ -162,8 +167,10 @@ class ClaudeChat:
         return out
 
     def _classify(self, exc: Exception) -> tuple[str, int | None]:
-        if isinstance(exc, self._sdk.APIStatusError):
+        if isinstance(exc, self._sdk.APIStatusError) and exc.status_code >= 400:
             return "api", exc.status_code
+        if isinstance(exc, self._sdk.APIStatusError):  # an error event in a stream that had begun with HTTP 200
+            return "api", STREAM_ERRORS.get(str(exc.type))
         if isinstance(exc, (self._sdk.APIError, ValueError, OSError)):
             return "api", None  # connection, mid-stream error event, unparsable stream
         if type(exc).__module__.split(".")[0] in ("httpx", "httpx2", "httpcore", "httpcore2", "h11"):
@@ -186,7 +193,10 @@ class ClaudeChat:
                 messages=self._marked(),
                 **options,
             ) as stream:
-                message = await stream.get_final_message()
+                try:
+                    message = await stream.get_final_message()
+                except (AssertionError, RuntimeError) as exc:  # the SDK's answer to a stream without its first event
+                    raise ValueError(f"the stream is empty or broken: {exc!r}") from exc
             if message.stop_reason is None:
                 raise ValueError("the stream ended without a stop reason")
             return message

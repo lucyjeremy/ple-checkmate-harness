@@ -208,6 +208,9 @@ def serve(policy: Callable[[dict[str, Any]], dict[str, Any]], port: int = 0, hos
             events.append({"type": "message_stop"})
             if reply.get("drop"):  # a stream that breaks half-way
                 events = events[:3]
+            if "raw" in reply:  # these events, after so many of the real ones
+                keep, extra = reply["raw"]
+                events = events[:keep] + extra
             data = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
             self._send(200, "text/event-stream", data.encode())
 

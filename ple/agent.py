@@ -58,7 +58,8 @@ class Agent:
         self.chat.add_user([text_part(first)])
         self.pending: Call | None = None  # an accepted closing call, still unanswered
         self.context = self.images = self.image_chars = 0
-        self.last_text = ""
+        self.last_text = self.message = ""
+        self.wrap_up = (prompts.WRAP_UP_REVIEW if read_only else prompts.WRAP_UP).format(tool=closing)
         self.seen: Counter[str] = Counter()
 
     async def run(self, until: float, token_cap: int, message: str = "", usd_cap: float = math.inf) -> Outcome:
@@ -71,6 +72,7 @@ class Agent:
                 accepted closing call.
             usd_cap: Dollars this stretch may use.
         """
+        self.message = message
         if self.pending:
             self.chat.add_results([(self.pending, [text_part("Received.")], False)], message)
             self.pending = None
@@ -91,7 +93,7 @@ class Agent:
             late = now - started > 0.85 * (until - started) or used > 0.85 * token_cap or spent > 0.85 * usd_cap
             if late and wrap_left is None:
                 wrap_left = WRAP_UP_TURNS
-                self.chat.add_user([text_part(prompts.WRAP_UP.format(tool=self.closing))])
+                self.chat.add_user([text_part(self.wrap_up)])
             elif wrap_left is not None:
                 wrap_left -= 1
             full = self.images > MAX_CONTEXT_IMAGES or self.image_chars > MAX_IMAGE_CHARS
@@ -160,7 +162,7 @@ class Agent:
                 while j < len(calls) and calls[j].name in Toolbox.PARALLEL and j - i < 6:
                     j += 1
             batch = calls[i:j]
-            answers = await asyncio.gather(*(self._one(c) for c in batch))
+            answers = await asyncio.gather(*(self._one(c, until) for c in batch))
             results += [(c, parts, bad) for c, (parts, bad) in zip(batch, answers)]
             i = j
         if closing is not None:
@@ -182,9 +184,9 @@ class Agent:
         self.chat.add_results(results, f"[about {minutes} min left for this stage]")
         return None
 
-    async def _one(self, call: Call) -> tuple[list[dict[str, Any]], bool]:
+    async def _one(self, call: Call, until: float) -> tuple[list[dict[str, Any]], bool]:
         began = time.monotonic()
-        parts, bad = await self.box.run(call, self.read_only)
+        parts, bad = await self.box.run(call, self.read_only, max(10, int(until - began)))
         key = call.name + json.dumps(call.args, sort_keys=True, default=str)
         self.seen[key] += 1
         if self.seen[key] >= 4:
@@ -208,17 +210,18 @@ class Agent:
                 notes = (await self._step(until, use_tools=False)).text
             except (ContextFull, Rejected, asyncio.TimeoutError):
                 pass
-        try:
-            register = (await self.box.fetch(REGISTER)).decode("utf-8", "replace")[-40_000:]
-        except Exception:  # the register is optional, whatever stopped the read
-            register = "(not written)"
+        resume = prompts.RESUME.format(notes=notes or f"(no notes; your last words were: {self.last_text[-3000:]})")
+        if not self.read_only:  # a reviewer never sees the author's register
+            try:
+                register = (await self.box.fetch(REGISTER)).decode("utf-8", "replace")[-40_000:]
+            except Exception:  # the register is optional, whatever stopped the read
+                register = "(not written)"
+            resume += prompts.RESUME_REGISTER.format(register=REGISTER, file=register)
+        if self.message:  # such as the findings to deal with
+            resume += prompts.RESUME_MESSAGE.format(message=self.message)
         self.chat = self.new_chat()
-        resume = prompts.RESUME.format(
-            notes=notes or f"(no notes; your last words were: {self.last_text[-3000:]})",
-            register=REGISTER, file=register,
-        )
         self.chat.add_user([text_part(self.first + resume)])
         if wrapping_up:
-            self.chat.add_user([text_part(prompts.WRAP_UP.format(tool=self.closing))])
+            self.chat.add_user([text_part(self.wrap_up)])
         self.context = self.images = self.image_chars = 0
         await self.budget.event("compact", phase=self.phase, notes=len(notes))

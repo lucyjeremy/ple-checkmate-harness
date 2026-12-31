@@ -8,7 +8,7 @@ the score. The bottleneck is checking, not solving. So this harness spends its b
 does: the person who did the work does not sign it off.
 
 ```
-survey ─► solve ─► gate ─► review ×2 (fresh contexts, read-only) ─► fix ─► re-review ─► optimise ─► re-review ─► done
+survey ─► solve ─► gate ─► review ×2 (fresh contexts, read-only) ─► fix ─► optimise (once) ─► re-review ─► ... ─► done
             ▲        │                                                │
             └────────┘ files missing / broken          snapshot of every accepted state; a round that fails is undone
 ```
@@ -18,9 +18,9 @@ survey ─► solve ─► gate ─► review ×2 (fresh contexts, read-only) �
 | **Survey** (code) | Lists files, tools, libraries and application tools once | Turns wasted on orientation |
 | **Solve** | One agent with a requirement register kept on disk | Lost requirements in long contexts |
 | **Gate** (code) | Opens every deliverable: exists, parses, no error cells, no missing named output | Runs that score 0 with no gradable file |
-| **Review** | Two independent reviewers (compliance; engineering judgement) that see the sources and the files, never the solver's reasoning | Self-confirmation, wrong clause, unit errors |
-| **Fix** | The solver tests each finding against the source before acting on it | False positives breaking correct work |
-| **Optimise** | Only after no hard violation is left, and always reviewed again | Feasible but expensive designs |
+| **Review** | Two independent reviewers (compliance; engineering judgement) that see the sources and the files, not the solver's reasoning. Later reviews (compliance) also see its short answers to earlier findings | Self-confirmation, wrong clause, unit errors |
+| **Fix** | The solver tests each finding against the source before acting on it. A question that the project cannot settle gets a disclosure, not a redesign, and once disclosed does not keep the loop going | False positives breaking correct work |
+| **Optimise** | Once, after a review that shows no hard violation and the fixes for the rest; room is kept to review the result again, and the design from before is restored if that review fails or shows a hard violation that is not repaired | Feasible but expensive designs |
 
 Other parts that matter:
 

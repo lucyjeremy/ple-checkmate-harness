@@ -44,11 +44,12 @@ arrow((54, 35), (45, 35), "problems", (49.5, 33))
 arrow((73, 41.5), (82, 43), "files,\nsummary", (77.3, 46))
 arrow((73, 36), (82, 32))
 arrow((82, 28.5), (38, 31), "findings with evidence: fix what the sources confirm,\n"
-      "then lower the cost if nothing is violated", (60, 21.4), bend=-0.16)
+      "then lower the cost once, if no hard limit is broken", (60, 21.4), bend=-0.16)
 arrow((30, 31), (30, 17))
 arrow((100, 27), (100, 17), "no serious\nfinding left", (108.5, 22))
 ax.text(1, 51.5, "The engineer who did the work does not sign it off", fontsize=14, color=INK, weight="bold", va="center")
-ax.text(1, 1.2, "Blue: a model with its own fresh context.  Grey: plain code.  Reviewers never see the solver's reasoning.",
+ax.text(1, 1.2, "Blue: a model with its own context.  Grey: plain code.  Reviewers see the files and the solver's short answers to "
+        "earlier findings, not its reasoning.",
         fontsize=9, color=MUTED, va="center")
 out = pathlib.Path(__file__).resolve().parent.parent / "docs" / "figures" / "architecture.png"
 fig.savefig(out, bbox_inches="tight", pad_inches=0.15, facecolor="white")

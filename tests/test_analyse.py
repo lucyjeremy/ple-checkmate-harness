@@ -9,7 +9,9 @@ def test_report_and_figures(tmp_path):
     run = tmp_path / "run"
     agent = run / "attempt1/a__x/agent"
     agent.mkdir(parents=True)
-    lines = [{"ev": "draft", "files": ["f"]}, {"ev": "review", "findings": [{}, {}]}, {"ev": "round", "kept": True}]
+    old = [{"ev": "draft", "files": ["f"]}, {"ev": "review", "findings": [{}]}, {"ev": "round", "kept": True}]
+    new = [{"ev": "review", "findings": [{"basis": "open"}]}, {"ev": "round", "kept": False, "answers": "1: kept"}]
+    lines = old + new
     (agent / "h.txt").write_text("\n".join("[12:00] harness: PLE " + json.dumps(e) for e in lines) + "\nPLE {cut", "utf-8")
     tokens = {"input": 1_000_000, "cache": 900_000, "output": 100_000}
     tasks = [

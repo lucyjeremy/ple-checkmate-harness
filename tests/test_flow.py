@@ -3,6 +3,7 @@
 import asyncio
 import json
 import pathlib
+import re
 import shutil
 
 import fake_model
@@ -15,7 +16,10 @@ from fake_model import say
 import harness
 from ple.tools import WORK
 
-FINDING = {"severity": "hard", "requirement": "answer is 42", "location": "out/answer.txt", "evidence": "6*7=42", "fix": "write 42"}
+FINDING = {
+    "severity": "hard", "basis": "shown", "requirement": "answer is 42", "location": "out/answer.txt", "evidence": "6*7=42",
+    "fix": "write 42",
+}
 
 
 def finish(cwd, summary, name="answer.txt"):
@@ -153,6 +157,238 @@ async def test_optimise_round_that_fails_is_rolled_back(rig):
     assert (got["work"] / "out/answer.txt").read_text() == "42" and got["final_message"] == "42"
     last = [e for e in got["events"] if e["ev"] == "round"][-1]
     assert last["name"] == "optimise1" and not last["kept"]
+
+
+OBJECTIVE = "cost 10, bound 8"
+HARD, MAJOR, MINOR = ({**FINDING, "severity": s} for s in ("hard", "major", "minor"))
+HARD_OPEN, MAJOR_OPEN = {**HARD, "basis": "open"}, {**MAJOR, "basis": "open"}
+
+
+def play(reviews, objective="none"):
+    """A solver that accepts everything, and reviewers that report `reviews[n]` in round n + 1 (the last one for ever).
+
+    `.told` collects what the solver was told, `.briefs` what each reviewer was given."""
+    busy = solver_script([*BUSY, say("", ("write_file", {"path": "out/answer.txt", "content": "42"}))])
+    state = {"steps": 0, "compliance": 0}
+
+    def policy(v):
+        if "report" not in v["tools"]:
+            state["steps"] += 1
+            if state["steps"] <= len(BUSY) + 1:
+                return busy()
+            policy.told.append(v["last"])
+            answers = f"ANSWER-{len(policy.told) - 1}: kept, see input.csv"
+            return say("", ("finish", {"summary": "42", "deliverables": ["out/answer.txt"], "answers": answers}))
+        policy.briefs.append(v["first"])
+        if "engineering judgement" in v["system"]:
+            return report()
+        state["compliance"] += 1
+        return report(reviews[min(state["compliance"], len(reviews)) - 1], objective)
+
+    policy.told, policy.briefs = [], []
+    return policy
+
+
+def rounds(got):
+    return [e["name"] for e in got["events"] if e["ev"] == "round"]
+
+
+async def test_open_questions_do_not_use_up_the_rounds(rig):
+    policy = play([[MAJOR_OPEN, HARD_OPEN], [HARD_OPEN, MAJOR_OPEN]], OBJECTIVE)
+    got = await rig(policy)
+    assert rounds(got) == ["fix1", "optimise1", "fix2"]  # the objective comes first; a repeated question costs one round
+    assert names(got)[-2:] == ["review", "end"] and len(policy.briefs) == 4
+    assert "1. [hard, open]" in policy.told[1] and "2. [major, open]" in policy.told[1]
+    assert OBJECTIVE in policy.told[2]
+    # The next reviewer sees the question together with the author's answer; the submission does not.
+    assert "1. [hard, open]" in policy.briefs[2] and "ANSWER-1" in policy.briefs[2]
+    assert not any("ANSWER" in b for b in policy.briefs[:2]) and "ANSWER" not in got["final_message"]
+
+
+async def test_majors_that_never_end_do_not_block_the_objective(rig):
+    got = await rig(play([[MAJOR]], OBJECTIVE))
+    assert rounds(got) == ["fix1", "optimise1", "fix2", "fix3", "fix4"]
+
+
+async def test_hard_violation_is_fixed_and_reviewed_before_the_objective(rig):
+    policy = play([[HARD, MAJOR_OPEN], []], OBJECTIVE)
+    got = await rig(policy)
+    assert rounds(got) == ["fix1", "optimise2"]
+    assert not any(OBJECTIVE in t for t in policy.told[:2]) and len(policy.briefs) == 4
+
+
+@pytest.mark.parametrize("basis", ["shown", "", None, 5, ["open"], {"open": True}, "probably open"])
+async def test_hard_finding_with_an_odd_basis_counts_as_shown(rig, basis):
+    odd = {**HARD, "basis": basis} if basis else {k: v for k, v in HARD.items() if k != "basis"}
+    policy = play([[MINOR], [odd], [odd], []])
+    got = await rig(policy)
+    assert rounds(got) == ["fix1", "fix2", "fix3"] and "1. [hard] " in policy.told[2]
+
+
+async def test_open_hard_finding_gets_one_answer_in_any_round(rig):
+    got = await rig(play([[MINOR], [HARD_OPEN]]))
+    assert rounds(got) == ["fix1", "fix2"]
+
+
+@pytest.mark.parametrize("before, objective, expected", [
+    ([[HARD_OPEN]], "none", ["fix1", "fix2"]), ([[HARD_OPEN]], OBJECTIVE, ["fix1", "optimise1", "fix2"]),
+    ([[HARD], [HARD_OPEN]], OBJECTIVE, ["fix1", "fix2", "optimise2", "fix3"]),
+])
+async def test_new_open_hard_finding_reaches_the_author(rig, before, objective, expected):
+    policy = play([*before, [{**HARD_OPEN, "requirement": "ANOTHER-QUESTION"}]], objective)
+    assert rounds(await rig(policy)) == expected and "ANOTHER-QUESTION" in policy.told[-1]
+
+
+@pytest.mark.parametrize("case, shipped, expected", [
+    ("repaired", "repaired", ["fix1", "optimise1", "fix2"]), ("cleared", "cheap", ["fix1", "optimise1", "fix2"]),
+    ("fix cut off", "sound", ["fix1", "optimise1", "fix2"]), ("no time", "sound", ["fix1", "optimise1", "fix2"]),
+    ("second fix cut off", "sound", ["fix1", "optimise1", "fix2", "fix3"]),
+    ("model gone", "sound", ["fix1", "optimise1"]), ("not reviewed", "sound", ["fix1", "optimise1"]),
+])
+async def test_optimised_design_that_no_review_clears_is_taken_back(rig, monkeypatch, case, shipped, expected):
+    monkeypatch.setattr("ple.llm.RETRY_WAITS", (0,))
+
+    def write(text, end=None):
+        return [say("", ("write_file", {"path": "out/answer.txt", "content": text})), end or say("", finish("", text))]
+
+    cut = write("half-done", say("I give up."))
+    after = {
+        "repaired": write("repaired"), "second fix cut off": [*write("still bad"), *cut],
+        "model gone": write("half-done", {"text": "gone", "calls": (), "stop": "", "status": 403}),
+    }
+    solver = solver_script([*BUSY, *write("draft"), *write("sound"), *write("cheap"), *after.get(case, cut)])
+    second, third = MAJOR if case == "cleared" else HARD, HARD if case == "second fix cut off" else MINOR
+    reviews = iter([[MAJOR], [second], [third]])
+
+    def policy(v):
+        if "report" not in v["tools"]:
+            return solver()
+        if "engineering judgement" in v["system"]:
+            return report()
+        late = f"{WORK}/review_1_" not in v["system"]
+        if late and case == "not reviewed":
+            return say("Looks fine to me.")
+        if late and case == "no time":
+            monkeypatch.setattr(harness.Budget, "time_left", lambda self: 10.0)
+        return report(next(reviews), OBJECTIVE)
+
+    got = await rig(policy)
+    assert rounds(got) == expected and got["type"] == "done"
+    assert (got["work"] / "out/answer.txt").read_text() == got["final_message"] == shipped
+
+
+async def test_review_of_an_optimised_design_gets_more_of_what_is_left(rig):
+    base, minutes = play([[MAJOR]], OBJECTIVE), []
+
+    def policy(v):
+        if "report" in v["tools"]:
+            minutes.append(int(re.search(r"You have about (\d+) minutes", v["system"])[1]))
+        return base(v)
+
+    assert rounds(await rig(policy, seconds=3600)) == ["fix1", "optimise1", "fix2", "fix3", "fix4"]
+    assert len(minutes) == 5 and minutes[2] > 1.4 * max(minutes[:2] + minutes[3:])  # 0.6 of the time left, not 0.4
+
+
+@pytest.mark.parametrize("env, expected, reviewers", [
+    ({"MAX_REVIEW_ROUNDS": "0"}, [], 0), ({"MAX_REVIEW_ROUNDS": "1"}, ["fix1"], 2),
+    ({"MAX_REVIEW_ROUNDS": "2"}, ["fix1", "optimise1", "fix2"], 3),
+    ({"OPTIMISE": "0"}, ["fix1", "fix2", "fix3", "fix4"], 5),
+    ({"REVIEWERS": "1"}, ["fix1", "optimise1", "fix2", "fix3", "fix4"], 4),
+    ({"TASK_TOKEN_CAP": "11000000"}, ["fix1", "fix2", "fix3", "fix4"], 5),  # no room to review an optimised design
+])
+async def test_switches(rig, monkeypatch, env, expected, reviewers):
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    policy = play([[MAJOR]], OBJECTIVE)
+    assert rounds(await rig(policy)) == expected and len(policy.briefs) == reviewers
+
+
+@pytest.mark.parametrize("words, real", [
+    ("None: this is a memo.", False), ("n/a", False), ("Not applicable - no optimum is asked for", False), ("", False),
+    ("None of the members governs; cost 10, bound 8", True),
+])
+async def test_objective_in_words(rig, words, real):
+    assert rounds(await rig(play([[]], words))) == (["optimise1"] if real else [])
+
+
+async def test_undone_optimise_round_keeps_the_fixes_and_the_review(rig):
+    script = solver_script([
+        say("", ("bash", {"command": "sleep 1.1"})),  # tar keeps whole seconds: a restored file must be newer than the start
+        *BUSY, say("", ("write_file", {"path": "out/answer.txt", "content": "41"})), say("", finish("", "41")),
+        say("", ("write_file", {"path": "out/answer.txt", "content": "42"})), say("", finish("", "42")),
+        say("", ("write_file", {"path": "out/answer.txt", "content": "half-done"})), *[say("I give up.")] * 4,
+        say("", finish("", "still 42")),
+    ])
+    reviews, told = iter([[MAJOR], [MAJOR], []]), []
+
+    def policy(v):
+        if "report" in v["tools"]:
+            return report(next(reviews) if "compliance" in v["system"] else [], OBJECTIVE)
+        told.append(v["last"])
+        return script()
+
+    got = await rig(policy)
+    assert rounds(got) == ["fix1", "optimise1", "fix2"] and got["final_message"] == "still 42"
+    assert (got["work"] / "out/answer.txt").read_text() == "42"
+    assert "was cut off and undone" in told[-1] and "[major]" in told[-1]
+
+
+async def test_review_without_a_report_is_not_a_clean_one(rig):
+    solver = solver_script([
+        *BUSY, say("", ("write_file", {"path": "out/answer.txt", "content": "41"})), say("", finish("", "41")),
+        say("", ("write_file", {"path": "out/answer.txt", "content": "42"})), say("", finish("", "42")),
+    ])
+
+    def policy(v):
+        if "report" not in v["tools"]:
+            return solver()
+        if f"{WORK}/review_1_" in v["system"]:
+            return say("Everything looks fine to me.")
+        return report([HARD] if f"{WORK}/review_2_" in v["system"] else [])
+
+    got = await rig(policy)
+    assert names(got).count("review_failed") == 2 and rounds(got) == ["fix2"]
+    assert got["final_message"] == "42" and (got["work"] / "out/answer.txt").read_text() == "42"
+
+
+async def test_compaction_keeps_the_findings_and_the_reviewers_independence(rig, monkeypatch):
+    monkeypatch.setenv("COMPACT_AT_TOKENS", "3000")
+    long = say("", ("bash", {"command": "head -c 20000 /dev/zero | tr '\\0' b"}))
+    solver = solver_script([
+        *BUSY, say("", ("write_file", {"path": f"{WORK}/register.md", "content": "AUTHOR-NOTE"})),
+        say("", ("write_file", {"path": "out/answer.txt", "content": "42"})), say("", finish("", "42")),
+        long, say("", ("bash", {"command": "echo after"})), say("", finish("", "42")),
+    ])
+    resumed = {"solver": [], "reviewer": []}
+
+    def policy(v):
+        reviewer = "report" in v["tools"]
+        if not v["may_call"]:
+            return say("NOTES")
+        if "Your notes so far" in v["first"]:
+            resumed["reviewer" if reviewer else "solver"].append(v["first"])
+        if not reviewer:
+            return solver()
+        if v["turns"] < 2 and "Your notes so far" not in v["first"]:
+            return long
+        return report([HARD] if f"{WORK}/review_1_" in v["system"] else [])
+
+    got = await rig(policy)
+    assert rounds(got) == ["fix1"] and not got["fake"].refused
+    assert "AUTHOR-NOTE" in resumed["solver"][-1] and "[hard] answer is 42" in resumed["solver"][-1]
+    assert resumed["reviewer"] and not any("AUTHOR-NOTE" in r for r in resumed["reviewer"])
+
+
+async def test_command_cannot_outlast_its_stage(rig, monkeypatch):
+    monkeypatch.setenv("TASK_SEC_CAP", "12")
+
+    def policy(v):
+        if v["turns"] == 0:
+            return say("", ("write_file", {"path": "out/answer.txt", "content": "42"}))
+        return say("", ("bash", {"command": "sleep 40", "timeout_sec": 600}))
+
+    got = await asyncio.wait_for(rig(policy), 60)
+    assert max(e["sec"] for e in got["events"] if e["ev"] == "tool") < 15
 
 
 @pytest.mark.parametrize("model", ["claude-opus-5-6", "gemini-4-hydrogen"])
