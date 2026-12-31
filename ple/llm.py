@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import itertools
 import json
 import os
 import re
@@ -32,7 +33,11 @@ class ContextFull(Exception):
 
 
 class ModelFailure(Exception):
-    """The model call failed for good (bad request, or retries ran out)."""
+    """The model call failed for good."""
+
+
+class Rejected(ModelFailure):
+    """The API refuses this conversation (HTTP 400); a new one may be accepted."""
 
 
 @dataclasses.dataclass
@@ -73,9 +78,11 @@ async def _with_retries(call: Any, log: Any, classify: Any) -> Any:
 
     The SDKs retry a request that failed before its response started. This loop
     adds what they cannot: a stream that broke half-way (the partial reply is
-    discarded) and outages longer than their few seconds of backoff.
+    discarded) and outages longer than their few seconds of backoff. It waits an
+    outage out for as long as the caller's own time limit allows.
     """
-    waits = iter(RETRY_WAITS)
+    waits = itertools.chain(RETRY_WAITS, itertools.repeat(RETRY_WAITS[-1]))
+    odd = 0  # failures that are neither an HTTP answer nor a connection problem
     while True:
         try:
             return await call()
@@ -88,15 +95,23 @@ async def _with_retries(call: Any, log: Any, classify: Any) -> Any:
             message = str(exc)
             if status in (400, 413) and CONTEXT_FULL.search(message):
                 raise ContextFull(message[:300]) from exc
-            wait = next(waits, None) if _retryable(status) else None
-            if wait is None:
+            if status == 400:
+                raise Rejected(message[:600]) from exc
+            odd += isinstance(exc, ValueError)
+            if odd > 6 or not _retryable(status):
                 raise ModelFailure(f"{type(exc).__name__}: {message[:600]}") from exc
+            wait = next(waits)
             await log(f"model call failed ({type(exc).__name__}: {message[:200]}); retry in {wait}s")
             await asyncio.sleep(wait)
 
 
 class ClaudeChat:
     """A conversation on the Anthropic Messages API."""
+
+    # Request options this gateway refused, given up one at a time. Shared by all
+    # conversations, so that each refusal is paid for once.
+    refused: set[str] = set()
+    OPTIONS = (("ttl", r"ttl|cache_control"), ("effort", r"output_config|effort"), ("thinking", r"adaptive|thinking\.type"))
 
     def __init__(self, cfg: Settings, system: str, tools: list[dict[str, Any]], effort: str, log: Any):
         import anthropic
@@ -110,13 +125,13 @@ class ClaudeChat:
             # itself gives up after 30 minutes of silence.
             timeout=anthropic.Timeout(1800.0, connect=30.0),
         )
-        self.system = [{"type": "text", "text": system, "cache_control": self._mark()}]
+        self.system = system
         self.tools = tools
         self.messages: list[dict[str, Any]] = []
 
     def _mark(self) -> dict[str, str]:
         mark = {"type": "ephemeral"}
-        if self.cfg.cache_ttl == "1h":
+        if self.cfg.cache_ttl == "1h" and "ttl" not in self.refused:
             mark["ttl"] = "1h"
         return mark
 
@@ -157,22 +172,35 @@ class ClaudeChat:
 
     async def step(self, use_tools: bool = True) -> Turn:
         async def call() -> Any:
+            options: dict[str, Any] = {}
+            if "effort" not in self.refused:
+                options["output_config"] = {"effort": self.effort}
+            if "thinking" not in self.refused:
+                options["thinking"] = {"type": "adaptive"}
             async with self.client.messages.stream(
                 model=self.cfg.model,
                 max_tokens=self.cfg.max_output,
-                system=self.system,
+                system=[{"type": "text", "text": self.system, "cache_control": self._mark()}],
                 tools=self.tools,
                 tool_choice={"type": "auto" if use_tools else "none"},
-                thinking={"type": "adaptive"},
-                output_config={"effort": self.effort},
                 messages=self._marked(),
+                **options,
             ) as stream:
                 message = await stream.get_final_message()
             if message.stop_reason is None:
                 raise ValueError("the stream ended without a stop reason")
             return message
 
-        reply = await _with_retries(call, self.log, self._classify)
+        while True:
+            try:
+                reply = await _with_retries(call, self.log, self._classify)
+                break
+            except Rejected as exc:
+                blamed = [n for n, p in self.OPTIONS if n not in self.refused and re.search(p, str(exc), re.I)]
+                if not blamed:
+                    raise
+                self.refused.add(blamed[0])
+                await self.log(f"the gateway refused {blamed[0]}; going on without it: {str(exc)[:200]}")
         u = reply.usage
         hit, wrote = u.cache_read_input_tokens or 0, u.cache_creation_input_tokens or 0
         usage = {"input": u.input_tokens + hit + wrote, "output": u.output_tokens, "cached": hit}

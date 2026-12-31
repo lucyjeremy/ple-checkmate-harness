@@ -108,3 +108,16 @@ def test_office_text(tmp_path):
     (tmp_path / "bad.docx").write_bytes(b"nope")
     with pytest.raises(docs.DocError):
         docs.document_text(tmp_path / "bad.docx")
+
+
+async def test_worker_isolates_crashes(sheet, monkeypatch):
+    from ple import worker
+
+    assert "FOOTING-F7" in await worker.call("pdf_text", sheet / "r0.pdf", "1")
+    with pytest.raises(docs.DocError, match="out of range"):
+        await worker.call("pdf_text", sheet / "r0.pdf", "9")
+    with pytest.raises(docs.DocError, match="crashed"):
+        await worker.call("no_such_function", sheet / "r0.pdf")
+    monkeypatch.setattr(worker, "TIMEOUT_SEC", 0.01)
+    with pytest.raises(docs.DocError, match="took over"):
+        await worker.call("pdf_info", sheet / "r0.pdf")

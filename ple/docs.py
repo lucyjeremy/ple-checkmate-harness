@@ -2,8 +2,8 @@
 
 The task container may lack poppler, LibreOffice or CAD libraries, so the bytes
 are copied here and rendered or extracted with libraries the bundle carries.
-Every function is synchronous and works on a local copy; `tools.py` runs them
-in a thread. Regions are fractions of the page (0..1) from the top-left corner,
+Every function works on a local copy, takes and returns JSON values, and runs in
+a process of its own (`ple.worker`). Regions are fractions of the page (0..1) from the top-left corner,
 the same convention for PDF, images and DXF, so a hit from `pdf_search` can be
 passed straight back as a crop.
 """
@@ -16,7 +16,6 @@ import email
 import email.policy
 import io
 import pathlib
-import threading
 from typing import Any
 
 # A request with many images refuses any image over 2000 px on a side.
@@ -24,9 +23,6 @@ MAX_EDGE = 1992
 MAX_IMAGE_BYTES = 3_500_000
 Region = tuple[float, float, float, float]
 FULL: Region = (0.0, 0.0, 1.0, 1.0)
-
-_PDFIUM = threading.Lock()  # pdfium is not thread-safe
-_PLOT = threading.Lock()  # nor is matplotlib's state
 
 
 class DocError(Exception):
@@ -106,33 +102,31 @@ def pages_of(spec: Any, count: int) -> list[int]:
 
 
 def pdf_info(path: pathlib.Path) -> str:
-    with _PDFIUM:
-        doc = _open_pdf(path)
-        try:
-            lines = [f"{len(doc)} page(s)"]
-            for i in range(min(len(doc), 200)):
-                page = doc[i]
-                w, h = page.get_size()
-                text = page.get_textpage().get_text_range()
-                first = " | ".join(t.strip() for t in text.splitlines() if t.strip())[:110]
-                note = "" if len(text.strip()) > 20 else "  [no text layer: render it]"
-                lines.append(f"p{i + 1}: {w / 72:.1f}x{h / 72:.1f} in, {len(text)} chars{note}  {first}")
-            return "\n".join(lines)
-        finally:
-            doc.close()
+    doc = _open_pdf(path)
+    try:
+        lines = [f"{len(doc)} page(s)"]
+        for i in range(min(len(doc), 200)):
+            page = doc[i]
+            w, h = page.get_size()
+            text = page.get_textpage().get_text_range()
+            first = " | ".join(t.strip() for t in text.splitlines() if t.strip())[:110]
+            note = "" if len(text.strip()) > 20 else "  [no text layer: render it]"
+            lines.append(f"p{i + 1}: {w / 72:.1f}x{h / 72:.1f} in, {len(text)} chars{note}  {first}")
+        return "\n".join(lines)
+    finally:
+        doc.close()
 
 
 def pdf_text(path: pathlib.Path, pages: Any) -> str:
-    with _PDFIUM:
-        doc = _open_pdf(path)
-        try:
-            out = []
-            for i in pages_of(pages, len(doc)):
-                text = doc[i].get_textpage().get_text_range().replace("\r\n", "\n").strip()
-                out.append(f"=== page {i + 1} ===\n{text or '[no text layer: render this page]'}")
-            return "\n\n".join(out)
-        finally:
-            doc.close()
+    doc = _open_pdf(path)
+    try:
+        out = []
+        for i in pages_of(pages, len(doc)):
+            text = doc[i].get_textpage().get_text_range().replace("\r\n", "\n").strip()
+            out.append(f"=== page {i + 1} ===\n{text or '[no text layer: render this page]'}")
+        return "\n\n".join(out)
+    finally:
+        doc.close()
 
 
 def _to_view(page: Any, box: tuple[float, float, float, float]) -> Region:
@@ -152,46 +146,44 @@ def pdf_search(path: pathlib.Path, query: str, pages: Any, limit: int = 60) -> s
     """Finds text and returns where it is, ready to use as a render region."""
     if not str(query or "").strip():
         raise DocError("query is required")
-    with _PDFIUM:
-        doc = _open_pdf(path)
-        try:
-            out: list[str] = []
-            for i in pages_of(pages, len(doc)):
-                page = doc[i]
-                tp = page.get_textpage()
-                finder = tp.search(query)
-                while (hit := finder.get_next()) is not None:
-                    start, n = hit
-                    boxes = [tp.get_charbox(k) for k in range(start, start + n)]
-                    box = (
-                        min(b[0] for b in boxes), min(b[1] for b in boxes),
-                        max(b[2] for b in boxes), max(b[3] for b in boxes),
-                    )
-                    at = _to_view(page, box)
-                    around = tp.get_text_range(max(0, start - 60), min(n + 120, 400)).replace("\r\n", " / ")
-                    out.append(f"p{i + 1} at [{', '.join(f'{v:.3f}' for v in at)}]: ...{around}...")
-                    if len(out) >= limit:
-                        return "\n".join(out) + f"\n[stopped at {limit} hits; narrow the query or the pages]"
-            return "\n".join(out) or "no match (the page may be scanned, or its text split: try a shorter query)"
-        finally:
-            doc.close()
-
-
-def pdf_render(path: pathlib.Path, page_no: int, region: Region) -> tuple[str, str, str]:
-    """Renders one page (or a crop of it) as large as the API accepts."""
-    with _PDFIUM:
-        doc = _open_pdf(path)
-        try:
-            i = pages_of(page_no, len(doc))[0]
+    doc = _open_pdf(path)
+    try:
+        out: list[str] = []
+        for i in pages_of(pages, len(doc)):
             page = doc[i]
-            w, h = page.get_size()
-            x0, y0, x1, y1 = region
-            edge = max((x1 - x0) * w, (y1 - y0) * h)
-            scale = min(MAX_EDGE / edge, 12.0)
-            crop = (x0 * w, (1 - y1) * h, (1 - x1) * w, y0 * h)  # cut from left, bottom, right, top
-            image = page.render(scale=scale, crop=crop).to_pil()
-        finally:
-            doc.close()
+            tp = page.get_textpage()
+            finder = tp.search(query)
+            while (hit := finder.get_next()) is not None:
+                start, n = hit
+                boxes = [tp.get_charbox(k) for k in range(start, start + n)]
+                box = (
+                    min(b[0] for b in boxes), min(b[1] for b in boxes),
+                    max(b[2] for b in boxes), max(b[3] for b in boxes),
+                )
+                at = _to_view(page, box)
+                around = tp.get_text_range(max(0, start - 60), min(n + 120, 400)).replace("\r\n", " / ")
+                out.append(f"p{i + 1} at [{', '.join(f'{v:.3f}' for v in at)}]: ...{around}...")
+                if len(out) >= limit:
+                    return "\n".join(out) + f"\n[stopped at {limit} hits; narrow the query or the pages]"
+        return "\n".join(out) or "no match (the page may be scanned, or its text split: try a shorter query)"
+    finally:
+        doc.close()
+
+
+def pdf_render(path: pathlib.Path, page_no: Any, region: Region) -> tuple[str, str, str]:
+    """Renders one page (or a crop of it) as large as the API accepts."""
+    doc = _open_pdf(path)
+    try:
+        i = pages_of(page_no, len(doc))[0]
+        page = doc[i]
+        w, h = page.get_size()
+        x0, y0, x1, y1 = region
+        edge = max((x1 - x0) * w, (y1 - y0) * h)
+        scale = min(MAX_EDGE / edge, 12.0)
+        crop = (x0 * w, (1 - y1) * h, (1 - x1) * w, y0 * h)  # cut from left, bottom, right, top
+        image = page.render(scale=scale, crop=crop).to_pil()
+    finally:
+        doc.close()
     data, media = encode(image)
     return data, media, f"page {i + 1} of {path.name}, region {[round(v, 3) for v in region]}, {scale * 72:.0f} dpi"
 
@@ -319,21 +311,20 @@ def dxf_render(path: pathlib.Path, layout: str | None, region: Region) -> tuple[
     vx0, vx1, vy0, vy1 = ex0 + x0 * w, ex0 + x1 * w, ey1 - y1 * h, ey1 - y0 * h
     ratio = max(0.1, min(10.0, (vx1 - vx0) / (vy1 - vy0)))
     size = (10.0, 10.0 / ratio) if ratio >= 1 else (10.0 * ratio, 10.0)
-    with _PLOT:
-        fig = plt.figure(figsize=size)
-        try:
-            ax = fig.add_axes((0, 0, 1, 1))
-            colours = config.Configuration(
-                background_policy=config.BackgroundPolicy.WHITE, color_policy=config.ColorPolicy.BLACK
-            )
-            Frontend(RenderContext(doc), MatplotlibBackend(ax), config=colours).draw_layout(space, finalize=False)
-            ax.set_xlim(vx0, vx1)
-            ax.set_ylim(vy0, vy1)
-            ax.set_axis_off()
-            buf = io.BytesIO()
-            fig.savefig(buf, dpi=MAX_EDGE / 10, facecolor="white")
-        finally:
-            plt.close(fig)
+    fig = plt.figure(figsize=size)
+    try:
+        ax = fig.add_axes((0, 0, 1, 1))
+        colours = config.Configuration(
+            background_policy=config.BackgroundPolicy.WHITE, color_policy=config.ColorPolicy.BLACK
+        )
+        Frontend(RenderContext(doc), MatplotlibBackend(ax), config=colours).draw_layout(space, finalize=False)
+        ax.set_xlim(vx0, vx1)
+        ax.set_ylim(vy0, vy1)
+        ax.set_axis_off()
+        buf = io.BytesIO()
+        fig.savefig(buf, dpi=MAX_EDGE / 10, facecolor="white")
+    finally:
+        plt.close(fig)
     buf.seek(0)
     data, media = encode(Image.open(buf))
     return data, media, f"{path.name}: drawing units x {vx0:.2f}..{vx1:.2f}, y {vy0:.2f}..{vy1:.2f}"

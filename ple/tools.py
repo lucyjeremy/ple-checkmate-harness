@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import json
 import os
@@ -15,7 +14,7 @@ import time
 from typing import Any
 
 import taskbridge
-from ple import docs
+from ple import docs, worker
 from ple.config import Settings
 from ple.llm import Call, image_part, text_part
 
@@ -357,7 +356,7 @@ echo "total files: $(find . -type f -not -path '*/.git/*' 2>/dev/null | wc -l)"
 
     async def _t_read_document(self, a: dict[str, Any]) -> list[dict[str, Any]]:
         path = await self.local(a["path"])
-        return [text_part(clip(await asyncio.to_thread(docs.document_text, path, a.get("sheet"), a.get("cells"))))]
+        return [text_part(clip(await worker.call("document_text", path, a.get("sheet"), a.get("cells"))))]
 
     def _picture(self, got: tuple[str, str, str]) -> list[dict[str, Any]]:
         data, media, caption = got
@@ -371,33 +370,33 @@ echo "total files: $(find . -type f -not -path '*/.git/*' 2>/dev/null | wc -l)"
         action = a["action"]
         path = await self.local(a["path"])
         if action == "info":
-            return [text_part(clip(await asyncio.to_thread(docs.pdf_info, path)))]
+            return [text_part(clip(await worker.call("pdf_info", path)))]
         if action == "text":
-            return [text_part(clip(await asyncio.to_thread(docs.pdf_text, path, a.get("pages"))))]
+            return [text_part(clip(await worker.call("pdf_text", path, a.get("pages"))))]
         if action == "search":
-            return [text_part(clip(await asyncio.to_thread(docs.pdf_search, path, a.get("query"), a.get("pages"))))]
+            return [text_part(clip(await worker.call("pdf_search", path, a.get("query"), a.get("pages"))))]
         if action == "render":
             self._need_vision()
             region = docs.region_of(a.get("region"))
-            return self._picture(await asyncio.to_thread(docs.pdf_render, path, a.get("pages") or 1, region))
+            return self._picture(await worker.call("pdf_render", path, a.get("pages") or 1, region))
         raise ValueError("action is info, text, search or render")
 
     async def _t_view_image(self, a: dict[str, Any]) -> list[dict[str, Any]]:
         self._need_vision()
         path = await self.local(a["path"])
-        return self._picture(await asyncio.to_thread(docs.image_view, path, docs.region_of(a.get("region"))))
+        return self._picture(await worker.call("image_view", path, docs.region_of(a.get("region"))))
 
     async def _t_dxf(self, a: dict[str, Any]) -> list[dict[str, Any]]:
         action = a["action"]
         path = await self.local(a["path"])
         if action == "info":
-            return [text_part(clip(await asyncio.to_thread(docs.dxf_info, path)))]
+            return [text_part(clip(await worker.call("dxf_info", path)))]
         if action == "text":
-            return [text_part(clip(await asyncio.to_thread(docs.dxf_text, path, a.get("layout"), a.get("query"))))]
+            return [text_part(clip(await worker.call("dxf_text", path, a.get("layout"), a.get("query"))))]
         if action == "render":
             self._need_vision()
             region = docs.region_of(a.get("region"))
-            return self._picture(await asyncio.to_thread(docs.dxf_render, path, a.get("layout"), region))
+            return self._picture(await worker.call("dxf_render", path, a.get("layout"), region))
         raise ValueError("action is info, text or render")
 
     async def _t_app_find(self, a: dict[str, Any]) -> list[dict[str, Any]]:

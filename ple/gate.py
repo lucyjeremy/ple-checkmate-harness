@@ -17,6 +17,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from typing import Any
 
+from ple import docs, worker
+
 MAX_CHECK_BYTES = 60_000_000
 PLACEHOLDER = re.compile(r"\b(TODO|TBD|FIXME|XXX|lorem ipsum)\b|\[(insert|placeholder)[^\]]*\]", re.I)
 ERROR_CELLS = ("#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#NULL!")
@@ -92,12 +94,9 @@ def check_bytes(name: str, data: bytes, rep: Report) -> None:
         elif ext == ".pdf":
             import pypdfium2 as pdfium
 
-            from ple.docs import _PDFIUM
-
-            with _PDFIUM:
-                pdf = pdfium.PdfDocument(data)
-                pages = len(pdf)
-                pdf.close()
+            pdf = pdfium.PdfDocument(data)
+            pages = len(pdf)
+            pdf.close()
             if not pages:
                 rep.blockers.append(f"{name}: the PDF has no pages")
         elif ext == ".json":
@@ -125,6 +124,13 @@ def check_bytes(name: str, data: bytes, rep: Report) -> None:
         rep.warnings.append(f"{name}: contains the placeholder {hit.group(0)!r}")
 
 
+def check_file(path: pathlib.Path, name: str) -> list[list[str]]:
+    """Runs `check_bytes` on a local copy (in a worker process)."""
+    rep = Report()
+    check_bytes(name, path.read_bytes(), rep)
+    return [rep.blockers, rep.warnings]
+
+
 async def check(session: Any, box: Any, paths: list[str], instruction: str) -> Report:
     """Checks the declared deliverables inside the task container."""
     rep = Report()
@@ -148,7 +154,12 @@ async def check(session: Any, box: Any, paths: list[str], instruction: str) -> R
             if size == 0:
                 rep.blockers.append(f"{file}: is empty")
             elif size <= MAX_CHECK_BYTES and len(rep.files) <= 60:
-                check_bytes(file, await box.fetch(file), rep)
+                try:
+                    blockers, warnings = await worker.call("check_file", await box.local(file), file)
+                except docs.DocError as exc:  # the checker failed, which says little about the file
+                    blockers, warnings = [], [f"{file}: could not be checked: {exc}"]
+                rep.blockers += blockers
+                rep.warnings += warnings
     named = paths_named(instruction)
     absent = [p for p in named if (await box.list_path(p))[0] == "missing"]
     if absent:

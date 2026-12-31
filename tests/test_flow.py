@@ -199,6 +199,37 @@ async def test_dead_model_still_delivers_accepted_files(rig, monkeypatch):
     assert (got["work"] / "out/answer.txt").read_text() == "42"
 
 
+async def test_gateway_that_refuses_an_option(rig, monkeypatch):
+    monkeypatch.setattr("ple.llm.ClaudeChat.refused", set())
+
+    def policy(v):
+        if '"ttl"' in json.dumps(v["raw"]):
+            raise fake_model.Bad("system.0.cache_control.ephemeral.ttl: Extra inputs are not permitted")
+        if "output_config" in v["raw"]:
+            raise fake_model.Bad("output_config: Extra inputs are not permitted")
+        return say("", ("write_file", {"path": "out/answer.txt", "content": "42"}), finish("", "42"))
+
+    got = await rig(policy)
+    assert got["final_message"] == "42" and len(got["fake"].refused) == 2
+
+
+async def test_conversation_the_api_rejects_is_restarted(rig):
+    def policy(v):
+        if v["turns"] == 0:
+            return say("", ("bash", {"command": "echo poison"}))
+        if "Your notes so far" in v["first"]:
+            return say("", ("write_file", {"path": "out/answer.txt", "content": "42"}), finish("", "42"))
+        raise fake_model.Bad("messages.1.content.0: Could not process image")
+
+    def first_then_notes(v):
+        if v["turns"] == 0 and "Your notes so far" in v["first"]:
+            return say("", ("write_file", {"path": "out/answer.txt", "content": "42"}), finish("", "42"))
+        return policy(v)
+
+    got = await rig(first_then_notes)
+    assert got["final_message"] == "42" and "restart" in names(got)
+
+
 async def test_time_fence_ends_with_the_draft(rig):
     def policy(v):
         if v["turns"] == 0:

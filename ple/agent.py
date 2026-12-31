@@ -12,7 +12,7 @@ from typing import Any, Awaitable, Callable
 from ple import prompts
 from ple.budget import Budget
 from ple.config import Settings
-from ple.llm import Call, ContextFull, Turn, make_chat, text_part
+from ple.llm import Call, ContextFull, Rejected, Turn, make_chat, text_part
 from ple.tools import REGISTER, Toolbox
 
 MAX_NUDGES = 3
@@ -96,9 +96,14 @@ class Agent:
                 turn = await self._step(until)
             except asyncio.TimeoutError:
                 return Outcome(None, self.last_text, "fence")
-            except ContextFull:
+            except (ContextFull, Rejected) as exc:
+                # Something in this conversation is too much for the API. A new
+                # one, built from notes, leaves it behind.
+                await self.budget.event("restart", phase=self.phase, why=f"{type(exc).__name__}: {str(exc)[:300]}")
                 forced += 1
                 if forced > MAX_FORCED:
+                    if isinstance(exc, Rejected):
+                        raise
                     return Outcome(None, self.last_text, "fence")
                 await self.compact(until, wrap_left is not None, ask=False)
                 continue
@@ -196,7 +201,7 @@ class Agent:
             self.chat.add_user([text_part(prompts.SUMMARY)])
             try:
                 notes = (await self._step(until, use_tools=False)).text
-            except (ContextFull, asyncio.TimeoutError):
+            except (ContextFull, Rejected, asyncio.TimeoutError):
                 pass
         try:
             register = (await self.box.fetch(REGISTER)).decode("utf-8", "replace")[-40_000:]

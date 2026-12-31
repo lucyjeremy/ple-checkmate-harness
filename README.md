@@ -38,23 +38,28 @@ Other parts that matter:
 | `submission.yaml`, `serve.py`, `harness.py` | Entry point and orchestration |
 | `ple/` | Agent loop, model adapters (Anthropic Messages, OpenAI Chat Completions), tools, gate, prompts |
 | `taskbridge.py` | Protocol client, unchanged from [google-research/ple](https://github.com/google-research/ple) (Apache-2.0) |
+| `scripts/` | Dev-set runs and ablations, results table and figures |
+| `docs/` | Writeup draft, figures, guide in Korean |
 | `tests/` | End-to-end tests against a strict scripted model; no API key needed |
 
 ## Run it
 
-Follow the [PLE quick start](https://github.com/google-research/ple#quick-start) for Docker, Harbor, dataset access and
-a model proxy, then, from the PLE clone:
+Follow the [PLE quick start](https://github.com/google-research/ple#quick-start) for Docker, Harbor and dataset access,
+clone the kit next to this repository as `ple-kit`, and put your keys in `ple-kit/local.env`. Then:
 
 ```bash
-uv run python -m kit check ../ple-checkmate-harness
-uv run python eval/run.py ../ple-checkmate-harness --env-file local.env --trials 1 --tasks wind-diaphragm-shear
+scripts/dev.sh try1      anthropic/claude-opus-5-6 wind-diaphragm-shear
+scripts/dev.sh no-review anthropic/claude-opus-5-6 wind-diaphragm-shear MAX_REVIEW_ROUNDS=0
 ```
 
-Settings are environment variables (`ple/config.py`), so ablations need no code change: `EFFORT`, `REVIEW_EFFORT`,
-`REVIEWERS`, `MAX_REVIEW_ROUNDS` (0 turns review off), `OPTIMISE`, `COMPACT_AT_TOKENS`.
+`dev.sh` works on a copy, so a local model or an ablation never changes `submission.yaml`. Settings are the variables
+in `ple/config.py`: `EFFORT`, `REVIEW_EFFORT`, `REVIEWERS`, `MAX_REVIEW_ROUNDS` (0 turns review off), `OPTIMISE`,
+`COMPACT_AT_TOKENS`. `scripts/analyse_runs.py` turns the runs into `docs/results.md` and the writeup's figures.
 
 Tests: `python -m pytest -n 4`. CI also runs the official `kit check` in its real containers with a scripted model,
 which verifies packaging and protocol, not engineering skill.
+
+한국어 안내: [docs/GUIDE.ko.md](docs/GUIDE.ko.md)
 
 ## Status
 
