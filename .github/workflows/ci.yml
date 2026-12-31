@@ -26,8 +26,8 @@ jobs:
           useradd -m u && echo 'u ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/u
           cp /repo/scripts/setup_linux.sh /home/u/setup.sh
           # A made-up token, typed at a terminal: refused, asked for again, not kept.
-          expect -c 'set timeout 280; spawn su - u -c "bash setup.sh"
-            expect "token (hf_"; send "hf_x\r"; expect "FAIL"; expect "token (hf_"; send "\003"; expect eof' | tee /tmp/log
+          expect -c 'set timeout 200; spawn su - u; expect "$ "; send "bash setup.sh\r"
+            expect "token (hf_"; send "hf_x\r"; expect "FAIL"; expect "token (hf_"; send "\003"; expect "$ "' | tee /tmp/log
           grep -q 'does not accept this token (status 401)' /tmp/log
           test ! -s /home/u/ple-kit/local.env
           # With both keys in place the script runs to its end.
