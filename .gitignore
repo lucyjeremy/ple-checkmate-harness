@@ -1,0 +1,8 @@
+# keys and local state never enter git (or the kit's build)
+*.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+runs/
+/tasks/

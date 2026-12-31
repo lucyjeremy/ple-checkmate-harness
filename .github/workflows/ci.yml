@@ -1,0 +1,51 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: pipx install uv
+      - run: uv venv --python 3.12 .venv && uv pip install -r requirements.txt pytest==9.2.0 pytest-asyncio==1.5.0 pytest-xdist
+      - run: .venv/bin/python -m pytest -q -n 4
+
+  # The official kit builds the bundle and runs the server in its real containers
+  # behind the egress proxy. The model is scripted (tests/fake_model.py): this
+  # checks the protocol and packaging, and says nothing about engineering skill.
+  kit-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: entry
+      - run: pipx install uv
+      - run: git clone --depth 1 https://github.com/google-research/ple.git kit
+      - name: Stand in a model the kit knows
+        run: |
+          cd entry
+          model=$(sed -n 's/^model_api: google-cloud\///p' submission.yaml)
+          if ! (cd ../kit && uv run python -m kit models) | grep -q "$model"; then
+            echo "::notice::the kit does not list $model yet; checking with claude-opus-5-5"
+            sed -i 's/^model_api: .*/model_api: google-cloud\/claude-opus-5-5/' submission.yaml
+            git -c user.name=ci -c user.email=ci@example.invalid commit -qam "ci: stand-in model"
+          fi
+      - name: kit check
+        env:
+          MODEL_PROXY_URL: http://localhost:4000
+          MODEL_PROXY_KEY: scripted-model-no-secret
+        run: |
+          python3 entry/tests/fake_model.py 4000 &
+          sleep 2
+          cd kit && uv run python -m kit check ../entry --cancel-test
+      - name: Logs
+        if: failure()
+        run: tail -n 60 ~/.cache/plebench/*/*.log
