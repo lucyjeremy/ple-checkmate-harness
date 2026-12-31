@@ -66,6 +66,13 @@ jobs:
           python3 entry/tests/fake_model.py 4000 &
           sleep 2
           cd kit && uv run python -m kit check ../entry --cancel-test
+      - name: dev.sh gets as far as the gated dataset
+        run: |
+          uv tool install --quiet harbor==0.20.0 --with websockets
+          printf 'HF_TOKEN=hf_x\nANTHROPIC_API_KEY=x\n' > kit/local.env
+          PLE_KIT=$PWD/kit timeout 240 entry/scripts/dev.sh ci anthropic/claude-haiku-5-5 wind-diaphragm-shear \
+            CACHE_TTL=5m TASK_USD_CAP=5 2>&1 | tee /tmp/dev.log || true
+          grep -qiE 'hugging ?face|401|gated' /tmp/dev.log
       - name: Drawing tools inside the serve image
         run: |
           image=$(docker images plebench-serve --format '{{.Repository}}:{{.Tag}}' | head -1)
