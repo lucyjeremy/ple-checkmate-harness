@@ -74,4 +74,6 @@ class Budget:
             "usd": round(self.cost(), 4),
             **fields,
         }
-        await self.session.log("PLE " + json.dumps(row, ensure_ascii=False, default=str))
+        line = "PLE " + json.dumps(row, ensure_ascii=False, default=str)
+        print(line[:400], flush=True)  # `docker logs` shows it while the task runs
+        await self.session.log(line)
