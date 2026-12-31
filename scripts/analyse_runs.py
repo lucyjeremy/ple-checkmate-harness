@@ -41,14 +41,17 @@ def events(run: pathlib.Path, trial: str) -> list[dict[str, Any]]:
     return found
 
 
-def cost_of(tokens: dict[str, Any] | None, model: str) -> float | None:
-    prices = PRICES.get(model.split("/")[-1])
-    if not tokens or not prices:
+def cost_of(tokens: dict[str, Any] | None, model: str, log: list[dict[str, Any]]) -> float | None:
+    """The harness's own sum over calls; else an estimate from the run's token totals."""
+    logged = [e["usd"] for e in log if e.get("usd")]
+    if logged:
+        return logged[-1]
+    name = model.split("/")[-1]
+    if not tokens or name not in PRICES:
         return None
+    rates = PRICES[name]
     hit = tokens.get("cache") or 0
-    return ((tokens.get("input") or 0) - hit) * prices[0] / 1e6 + hit * prices[2] / 1e6 + (
-        tokens.get("output") or 0
-    ) * prices[1] / 1e6
+    return (((tokens.get("input") or 0) - hit) * rates[0] + hit * rates[2] + (tokens.get("output") or 0) * rates[1]) / 1e6
 
 
 def classify(row: dict[str, Any], log: list[dict[str, Any]]) -> str:
@@ -76,7 +79,7 @@ def load(label: str, folder: str, labels: dict[str, str]) -> dict[str, Any]:
         log = events(run, t.get("trial") or "")
         rows.append({
             "id": t["id"], "score": t["score"], "minutes": (t.get("seconds") or 0) / 60,
-            "usd": cost_of(t.get("tokens"), data["model"]), "class": labels.get(t["id"]) or classify(t, log),
+            "usd": cost_of(t.get("tokens"), data["model"], log), "class": labels.get(t["id"]) or classify(t, log),
             "rounds": sum(e["ev"] == "round" and bool(e.get("kept")) for e in log),
             "findings": sum(len(e.get("findings") or []) for e in log if e["ev"] == "review"),
             "measured": bool(t.get("measured")),

@@ -26,25 +26,25 @@ ANTHROPIC_API_KEY=...
 
 ## 3. 실행
 
-비용을 확인하면서 과제 1개부터 시작하세요.
+제출 모델과 같은 Opus 5.6으로 과제 1개만 먼저 돌려 비용을 확인합니다. 이 과제는 코드로 채점해서 채점 비용이 따로 들지 않습니다.
 
 ```bash
 cd ple-checkmate-harness
-scripts/dev.sh try1 anthropic/claude-opus-5-6 wind-diaphragm-shear
+scripts/dev.sh opus-1 anthropic/claude-opus-5-6 wind-diaphragm-shear
 ```
 
-괜찮으면 늘립니다. 두 번째 줄은 Writeup에 필요한 비교 실험입니다.
+실제 청구액은 [Console 비용 페이지](https://platform.claude.com/spending/cost)에서 확인합니다. 남은 크레딧을 보고 과제를 하나씩 늘립니다. 크레딧이 모자라면 Writeup의 비교 실험은 더 싼 모델로 돌립니다.
 
 ```bash
-scripts/dev.sh full anthropic/claude-opus-5-6 light
-scripts/dev.sh no-review anthropic/claude-opus-5-6 wind-diaphragm-shear,lv-cable-sizing,roof-deck-design MAX_REVIEW_ROUNDS=0
+scripts/dev.sh opus-2 anthropic/claude-opus-5-6 lv-cable-sizing
+scripts/dev.sh haiku anthropic/claude-haiku-5-5 wind-diaphragm-shear,lv-cable-sizing CACHE_TTL=5m
 ```
 
 ## 4. 결과 정리와 제출
 
 ```bash
-(cd ../ple-kit && uv run python -m kit artifacts ../ple-checkmate-harness --from runs/full)
-uv run --with-requirements requirements.txt python scripts/analyse_runs.py full=../ple-kit/runs/full no-review=../ple-kit/runs/no-review
+(cd ../ple-kit && uv run python -m kit artifacts ../ple-checkmate-harness --from runs/opus-1)
+uv run --with-requirements requirements.txt python scripts/analyse_runs.py opus=../ple-kit/runs/opus-1 haiku=../ple-kit/runs/haiku
 ```
 
 1. `docs/WRITEUP.md`의 `[[...]]`를 `docs/results.md`의 실제 숫자로 채웁니다.

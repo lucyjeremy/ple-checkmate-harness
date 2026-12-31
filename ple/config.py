@@ -21,6 +21,13 @@ PRICES = {
     "gpt-oss-120b": (0.09, 0.36, 0.09),
     "glm-5.2": (1.40, 4.40, 0.14),
     "llama-4-maverick": (0.35, 1.15, 0.35),
+    # Not sponsored: a cheap model for local runs, at Anthropic's list price.
+    "claude-haiku-5-5": (0.10, 0.50, 0.01),
+}
+# Models whose rates rise with the prompt: (prompt tokens, rates above that).
+LONG_PROMPT = {
+    "gemini-3.1-pro-preview": (200_000, (4.00, 18.00, 0.40)),
+    "claude-haiku-5-5": (100_000, (0.50, 2.50, 0.05)),
 }
 
 # Context windows (tokens) for models smaller than 1M.
@@ -30,6 +37,15 @@ WINDOWS = {
     "gemma-4-26b": 256_000,
 }
 TEXT_ONLY = ("gpt-oss", "glm")
+
+
+def usd(model: str, prompt: int, output: int, cached: int) -> float:
+    """Cost of one call. Cache writes count as plain input, as in the competition."""
+    rates = PRICES.get(model, (0.0, 0.0, 0.0))
+    limit, long_rates = LONG_PROMPT.get(model, (None, rates))
+    if limit is not None and prompt > limit:
+        rates = long_rates
+    return ((prompt - cached) * rates[0] + output * rates[1] + cached * rates[2]) / 1e6
 
 
 def _int(name: str, default: int) -> int:
@@ -68,6 +84,9 @@ class Settings:
         if low in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-helium"):
             top = "xhigh"
         effort = os.environ.get("EFFORT") or top
+        compact_at = min(200_000, int(window * 0.6))
+        if low in LONG_PROMPT:  # stay on the cheaper rates
+            compact_at = min(compact_at, int(LONG_PROMPT[low][0] * 0.75))
         return cls(
             model=model,
             effort=effort,
@@ -78,7 +97,7 @@ class Settings:
             window=window,
             # Every turn re-reads the context and the cap counts cached reads, so a
             # compact context buys more turns than a large one.
-            compact_at=_int("COMPACT_AT_TOKENS", min(200_000, int(window * 0.6))),
+            compact_at=_int("COMPACT_AT_TOKENS", compact_at),
             vision=not any(t in low for t in TEXT_ONLY),
             cache_ttl=os.environ.get("CACHE_TTL") or "1h",
             token_cap=_int("TASK_TOKEN_CAP", 92_000_000),

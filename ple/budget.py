@@ -7,7 +7,7 @@ import json
 import time
 from typing import Any
 
-from ple.config import PRICES, Settings
+from ple.config import Settings, usd
 
 
 class Budget:
@@ -39,6 +39,7 @@ class Budget:
         c["calls"] += 1
         for key in ("input", "output", "cached"):
             c[key] += usage.get(key, 0)
+        c["usd"] += usd(self.cfg.model, usage.get("input", 0), usage.get("output", 0), usage.get("cached", 0))
         await self.session.usage(
             self.cfg.model,
             input_tokens=usage.get("input", 0),
@@ -57,11 +58,8 @@ class Budget:
 
     # -- cost -----------------------------------------------------------
     def cost(self, phase: str | None = None) -> float:
-        p_in, p_out, p_hit = PRICES.get(self.cfg.model, (0.0, 0.0, 0.0))
         rows = [self.by_phase[phase]] if phase else list(self.by_phase.values())
-        return sum(
-            (c["input"] - c["cached"]) * p_in + c["cached"] * p_hit + c["output"] * p_out for c in rows
-        ) / 1e6
+        return float(sum(c["usd"] for c in rows))
 
     async def event(self, kind: str, **fields: Any) -> None:
         """Logs one machine-readable line; scripts/analyse_runs.py reads these."""
