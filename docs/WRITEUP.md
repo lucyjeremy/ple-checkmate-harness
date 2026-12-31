@@ -45,8 +45,8 @@ where it took a shortcut, and which reviewer finding changed the result. Quote n
 
 [[Failure classes on the 29 dev tasks from docs/results.md, with two or three concrete cases.]]
 
-Three problems we found before spending anything on model calls, by testing against a scripted model that is as strict
-as the real API:
+Three problems we dealt with before spending anything on model calls. The first came out of a test; the other two came
+from reading the API's rules and our own code, and are now covered by tests against a strict scripted model:
 
 - **Drawings without words.** The serve container has no fonts. The DXF renderer did not fail: it drew every line and
   silently left out every label. An agent would have reasoned about a drawing with no callouts. The bundle now loads
