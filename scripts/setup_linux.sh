@@ -35,7 +35,8 @@ status() { # URL, header: the HTTP status of a free request
     -H @- -H 'anthropic-version: 2023-06-01' "$1" 2>/dev/null || true
 }
 ask() { # prompt: sets $key, without spaces
-  read -rsp "$1: " key </dev/tty && echo
+  read -rsp "$1: " key </dev/tty || { echo "No input: stopped."; exit 1; }
+  echo
   key=${key//[[:space:]]/}
 }
 page=https://huggingface.co/datasets/google/physical-engineerings-last-exam
